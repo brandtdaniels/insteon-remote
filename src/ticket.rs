@@ -33,9 +33,12 @@ pub fn decode(ticket: &str) -> Result<EndpointAddr> {
     if ticket.len() > MAX_LEN || !ticket.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
         bail!("a ticket is at most {MAX_LEN} printable ASCII characters without spaces");
     }
-    let Some(rest) = ticket.strip_prefix(PREFIX) else { bail!("not an iroh1 ticket") };
+    let Some(rest) = ticket.strip_prefix(PREFIX) else {
+        bail!("not an iroh1 ticket")
+    };
     let mut parts = rest.split(',');
-    let id = EndpointId::from_z32(parts.next().unwrap_or_default()).context("the endpoint id isn't one")?;
+    let id = EndpointId::from_z32(parts.next().unwrap_or_default())
+        .context("the endpoint id isn't one")?;
     let mut addrs = Vec::new();
     for part in parts {
         if let Some(url) = part.strip_prefix("r=") {

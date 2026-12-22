@@ -3,7 +3,12 @@
 
 use anyhow::{Context, Result, bail};
 use iroh::SecretKey;
-use std::{fs, io::Write, os::unix::fs::{OpenOptionsExt, PermissionsExt}, path::Path};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 
 /// Loads the key, or creates one in a new 0600 file. A file others can read is refused.
 pub fn load_or_create(path: &Path) -> Result<SecretKey> {
@@ -18,7 +23,11 @@ pub fn load_or_create(path: &Path) -> Result<SecretKey> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let key = SecretKey::generate();
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
                 .context("can't create the key file")?;
             let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
             writeln!(file, "{hex}")?;
@@ -29,7 +38,9 @@ pub fn load_or_create(path: &Path) -> Result<SecretKey> {
 }
 
 fn decode_hex(s: &str) -> Result<[u8; 32]> {
-    if s.len() != 64 { bail!("wrong length") }
+    if s.len() != 64 {
+        bail!("wrong length")
+    }
     let mut out = [0u8; 32];
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)?;
