@@ -7,6 +7,11 @@ actor HomeLink {
   /// time to notice and to fail, a request never hangs past 5 seconds.
   private static let redialLimit: Duration = .seconds(4)
 
+  /// How long after a failed redial clients' connections are refused at once. URLSession sends a read
+  /// that broke twice more, and a client may ask again too: each would wait for a dial of its own, and
+  /// together they would hang far past 5 seconds.
+  private static let rest: Duration = .seconds(2)
+
   private struct Live {
     let connection: any HomeConnection
     let watch: LivenessWatch
@@ -18,6 +23,8 @@ actor HomeLink {
   private var live: Live?
   private var dialing: Task<Live, any Error>?
   private var listening: Task<LoopbackListener, any Error>?
+  /// Whether the rest after a failed redial is over.
+  private var isRested: @Sendable () -> Bool = { true }
   private var isClosed = false
 
   init(address: HomeAddress, clock: any Clock<Duration>, endpoint: @escaping @Sendable () async throws -> any HomeEndpoint) {
@@ -71,6 +78,17 @@ actor HomeLink {
     return made
   }
 
+  /// The connection for a client of the port, or an error at once if a redial has just failed.
+  private func connectionForClient() async throws -> Live {
+    guard isRested() || live?.connection.isClosed == false else { throw IrohTunnelError.unreachable }
+    do {
+      return try await connection(limit: Self.redialLimit)
+    } catch {
+      isRested = clock.passed(Self.rest)
+      throw error
+    }
+  }
+
   private func listener() async throws -> LoopbackListener {
     if isClosed { throw IrohTunnelError.closed }
     if let listening { return try await listening.value }
@@ -102,10 +120,20 @@ actor HomeLink {
   /// Carries one client connection. Nothing was sent before the stream opens, so dialing again here
   /// resends nothing.
   private nonisolated func serve(_ local: LocalConnection) async {
-    guard let live = try? await connection(limit: Self.redialLimit), let stream = try? await live.connection.openStream() else {
+    guard let live = try? await connectionForClient(), let stream = try? await live.connection.openStream() else {
       return local.abort()
     }
     await forward(local, stream, watch: live.watch)
+  }
+
+}
+
+extension Clock where Duration == Swift.Duration {
+
+  /// Whether `duration` has passed since this call.
+  fileprivate func passed(_ duration: Duration) -> @Sendable () -> Bool {
+    let end = now.advanced(by: duration)
+    return { now >= end }
   }
 
 }

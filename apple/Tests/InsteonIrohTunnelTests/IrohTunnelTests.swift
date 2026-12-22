@@ -307,6 +307,42 @@ struct IrohTunnelTests {
     await tunnel.close()
   }
 
+  /// URLSession sends a read that broke twice more, and each would wait for a dial of its own.
+  @Test func connectionsRightAfterAFailedDialAreBrokenWithoutAnother() async throws {
+    let gone = FakeConnection()
+    let back = FakeConnection()
+    let endpoint = FakeEndpoint([.connect(gone), .fail, .connect(back)])
+    let tunnel = tunnel(endpoint)
+    let url = try await tunnel.openTunnel(to: ticket())
+    gone.close()
+
+    for _ in 0..<3 {
+      let client = connect(url)
+      await #expect(throws: (any Error).self) { try await readToEnd(client) }
+    }
+    #expect(await endpoint.dialed.count == 2)
+
+    clock.advance(by: .seconds(2))
+    let client = connect(url)
+    try await client.write(Data("ask".utf8))
+    #expect(try await back.nextStream().sent.read() == Data("ask".utf8))
+    await tunnel.close()
+  }
+
+  @Test func anOpenRightAfterAFailedDialDialsAgain() async throws {
+    let gone = FakeConnection()
+    let endpoint = FakeEndpoint([.connect(gone), .fail, .connect(FakeConnection())])
+    let tunnel = tunnel(endpoint)
+    let url = try await tunnel.openTunnel(to: ticket())
+    gone.close()
+    let client = connect(url)
+    await #expect(throws: (any Error).self) { try await readToEnd(client) }
+
+    #expect(try await tunnel.openTunnel(to: ticket()) == url)
+    #expect(await endpoint.dialed.count == 3)
+    await tunnel.close()
+  }
+
 }
 
 private actor Counter {

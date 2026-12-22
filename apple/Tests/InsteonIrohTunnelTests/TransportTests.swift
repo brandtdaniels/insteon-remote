@@ -182,7 +182,8 @@ struct TransportTests {
     home.stop(SIGTERM)
 
     let request = await ContinuousClock().measure {
-      await #expect(throws: (any Error).self) { try await post(Data("after".utf8), to: url) }
+      // A read, which URLSession sends again by itself when its connection breaks.
+      await #expect(throws: (any Error).self) { try await get(url.appending(path: "health")) }
     }
     #expect(request < .seconds(5))
     let open = await ContinuousClock().measure {
