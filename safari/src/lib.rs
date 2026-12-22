@@ -1,4 +1,4 @@
-//! A throwaway iroh client for a web page. A browser can't send UDP, so every path is a relay.
+//! An iroh client for the test pages. A browser can't send UDP, so every path is a relay.
 
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr,

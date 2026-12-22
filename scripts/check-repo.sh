@@ -20,6 +20,16 @@ if [ "$(cat CLAUDE.md)" != "@AGENTS.md" ]; then
   problem "CLAUDE.md holds only the line @AGENTS.md: instructions go in AGENTS.md, which any agent reads."
 fi
 
+# A doc says what the repository is now, so a dated report or a one-time plan has no file here.
+docs="$(git ls-files '*.md' '*.markdown' '*.rst' '*.adoc' '*.txt' | grep -vxE '(safari/)?README\.md|AGENTS\.md|CLAUDE\.md|\.github/pull_request_template\.md' || true)"
+if [ -n "$docs" ]; then
+  echo "$docs" >&2
+  problem "The docs above aren't in the allowed list. Put lasting facts in a README and results in the pull request."
+fi
+if git grep -nE '\b20[0-9]{2}-[01][0-9]-[0-3][0-9]\b' -- '*.md'; then
+  problem "A doc above holds a date: it says what the repository is now, not what happened when."
+fi
+
 if ! cmp -s src/ticket.rs safari/src/ticket.rs; then
   problem "safari/src/ticket.rs differs from src/ticket.rs: copy the transport's file over it."
 fi

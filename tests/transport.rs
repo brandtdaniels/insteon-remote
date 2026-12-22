@@ -1,4 +1,4 @@
-//! A1: the transport carries HTTP bytes between a local client and a stand-in service.
+//! The transport carries HTTP bytes between a local client and a stand-in service.
 //! Waits are on events (a response, an accept). The 20 s timeouts are ceilings that turn a
 //! hang into a failure, never a delay the test depends on.
 
