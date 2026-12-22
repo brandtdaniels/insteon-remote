@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Remote control test</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 18px/1.45 -apple-system, system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 24px 20px; }
+  h1 { font-size: 24px; }
+  button { font: inherit; font-weight: 600; width: 100%; min-height: 52px; border: 0; border-radius: 12px; background: #0a62d0; color: #fff; }
+  button:disabled { background: #767676; }
+  #result { list-style: none; padding: 0; } #result li { padding: 4px 0; }
+</style>
+<h1>Remote control test</h1>
+<ol>
+  <li>Wait until the button says Run.</li>
+  <li>Turn off Wi-Fi in Settings, and any VPN. Don't reload this page.</li>
+  <li>Come back and tap Run. The plug switches once and goes back.</li>
+</ol>
+<button id="run" disabled>Loading…</button>
+<p id="status" role="status"></p>
+<ul id="result"></ul>
+<script type="module">
+  import init, { dial } from "./iroh_safari_test.js";
+  import { controlCheck } from "./control.js";
+  const $ = (id) => document.getElementById(id), run = $("run"), status = $("status"), result = $("result");
+  let config, lines = [];
+  const report = (name, ok, detail) => {
+    lines.push({ name, ok, detail });
+    const li = document.createElement("li");
+    li.textContent = `${ok ? "✓" : "✗"} ${name}${detail ? ` (${detail})` : ""}`;
+    result.append(li);
+  };
+  // The page's own server is only reachable from home, so an answer means this isn't an outside network.
+  const atHome = async () => {
+    try { return (await fetch("ping?" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(2500) })).ok; } catch { return false; }
+  };
+  // Hands the lines to the Mac once Wi-Fi is back, so nobody has to copy them.
+  const handBack = async (body) => {
+    for (;;) {
+      try { if ((await fetch("report", { method: "POST", body, signal: AbortSignal.timeout(4000) })).ok) { status.textContent += " Results saved on the Mac."; return; } } catch {}
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  };
+  try {
+    await init();
+    config = await (await fetch("config.json", { cache: "no-store" })).json();
+    run.textContent = "Run"; run.disabled = false;
+  } catch (e) { run.textContent = "Couldn't load"; status.textContent = String(e); }
+
+  run.onclick = async () => {
+    run.disabled = true; result.replaceChildren(); lines = [];
+    let probe, end = { passed: false, restored: true }, home = null, path = null, connect = null;
+    try {
+      status.textContent = "Checking the network…";
+      home = await atHome();
+      report("Outside the home network", !home, home ? "still at home" : "yes");
+      status.textContent = "Connecting…";
+      const start = performance.now();
+      probe = await dial(config.ticket);
+      connect = Math.round(performance.now() - start);
+      report("Connected through iroh", true, `${connect} ms`);
+      status.textContent = "Checking…";
+      const send = async (r) => JSON.parse(await probe.request(r.method, r.path, r.token, r.key, r.body));
+      end = await controlCheck({ send, tokens: config.tokens, device: config.device, newKey: () => `safari-${crypto.getRandomValues(new Uint32Array(3)).join("-")}`, report });
+      path = probe.path();
+      report("Path", path === "relay", path);
+    } catch (e) { report("Stopped early", false, String(e?.message ?? e)); }
+    try { await probe?.close(); } catch {}
+    const ok = end.passed && home === false && path === "relay";
+    status.textContent = ok ? "Passed. The plug is back as it was. Turn Wi-Fi back on and leave this page open."
+      : end.restored ? "Not a full pass. The plug is as it was. Turn Wi-Fi back on and leave this page open."
+      : "The plug may not be back as it was. Check it, then turn Wi-Fi back on and leave this page open.";
+    run.disabled = false; run.textContent = "Run again";
+    handBack(JSON.stringify({ at: new Date().toISOString(), ok, home, path, connect, ...end, lines }));
+  };
+</script>
+</html>

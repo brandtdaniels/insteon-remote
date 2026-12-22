@@ -26,10 +26,11 @@ const copy = join(mkdtempSync(join(tmpdir(), "safari-")), "page.mjs");
 copyFileSync("web/iroh_safari_test.js", copy);
 const page = await import(pathToFileURL(copy).href);
 page.initSync({ module: readFileSync("web/iroh_safari_test_bg.wasm") });
-const html = readFileSync("web/index.html", "utf8");
-const names = html.match(/import init, \{([^}]*)\} from "\.\/iroh_safari_test\.js"/)[1].split(",").map((n) => n.trim());
-const missing = names.filter((name) => typeof page[name] !== "function");
-if (missing.length) throw new Error(`the page imports what the module lacks: ${missing.join(", ")}`);
-console.log(`The page's module loads and exports ${names.join(" and ")}.`);
+for (const file of ["web/index.html", "web/control.html"]) {
+  const names = readFileSync(file, "utf8").match(/import init, \{([^}]*)\} from "\.\/iroh_safari_test\.js"/)[1].split(",").map((n) => n.trim());
+  const missing = names.filter((name) => typeof page[name] !== "function");
+  if (missing.length) throw new Error(`${file} imports what the module lacks: ${missing.join(", ")}`);
+  console.log(`The module loads and exports ${names.join(" and ")}, which ${file} imports.`);
+}
 process.exit(0);
 EOF

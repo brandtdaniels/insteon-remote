@@ -91,3 +91,8 @@ jobs:
         working-directory: safari
       - name: Build the page and load it
         run: scripts/build-safari.sh
+      - name: Test the page's HTTP and its steps
+        run: |
+          cargo test --locked
+          node --test tests/control.test.mjs
+        working-directory: safari

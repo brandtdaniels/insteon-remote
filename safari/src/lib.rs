@@ -7,6 +7,7 @@ use iroh::{
 use n0_future::time::{Duration, timeout};
 use wasm_bindgen::prelude::*;
 
+mod http;
 // The page reads tickets and never writes one; the file is the transport's, whole.
 #[allow(dead_code)]
 mod ticket;
@@ -63,6 +64,25 @@ impl Probe {
             .map_err(js)
     }
 
+    /// One request to the service on its own stream. An empty token, key or body is left out.
+    /// Gives `{"status":..,"replayed":..,"body":".."}`, whatever the status. A failure after the
+    /// request was written means the outcome is unknown, so the caller must not send it again.
+    pub async fn request(
+        &self,
+        method: String,
+        path: String,
+        token: String,
+        key: String,
+        body: String,
+    ) -> Result<String, JsError> {
+        let text = http::request(&method, &path, &token, &key, &body).map_err(js)?;
+        let bytes = timeout(Duration::from_secs(30), exchange(&self.connection, &text))
+            .await
+            .map_err(|_| js("no answer in 30 s"))?
+            .map_err(js)?;
+        http::answer(&bytes).map_err(js)
+    }
+
     /// The kind of the path in use, never its address.
     pub fn path(&self) -> String {
         self.connection
@@ -78,6 +98,16 @@ impl Probe {
         self.connection.close(0u32.into(), b"done");
         self.endpoint.close().await;
     }
+}
+
+/// Keeps the sending side open until the answer is in: a server may drop a request whose client
+/// half-closed, and `Connection: close` ends the answer.
+async fn exchange(connection: &Connection, text: &str) -> anyhow::Result<Vec<u8>> {
+    let (mut send, mut recv) = connection.open_bi().await?;
+    send.write_all(text.as_bytes()).await?;
+    let bytes = recv.read_to_end(1 << 20).await?;
+    let _ = send.finish();
+    Ok(bytes)
 }
 
 async fn request(connection: &Connection, path: &str) -> anyhow::Result<String> {
