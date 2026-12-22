@@ -4,7 +4,10 @@
 
 use anyhow::{Context, Result, bail};
 use std::net::SocketAddr;
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
 
 /// The route kind this transport registers.
 pub const KIND: &str = "iroh";
@@ -21,11 +24,22 @@ pub async fn delete(service: SocketAddr, token: &str) -> Result<()> {
 }
 
 fn expect_2xx(status: u16) -> Result<()> {
-    if (200..300).contains(&status) { Ok(()) } else { bail!("the service answered {status}") }
+    if (200..300).contains(&status) {
+        Ok(())
+    } else {
+        bail!("the service answered {status}")
+    }
 }
 
-async fn request(service: SocketAddr, method: &str, token: &str, body: Option<&str>) -> Result<u16> {
-    let mut tcp = TcpStream::connect(service).await.context("can't reach the service")?;
+async fn request(
+    service: SocketAddr,
+    method: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<u16> {
+    let mut tcp = TcpStream::connect(service)
+        .await
+        .context("can't reach the service")?;
     let body = body.unwrap_or("");
     let head = format!(
         "{method} /api/v1/routes/{KIND} HTTP/1.1\r\nHost: {service}\r\nAuthorization: Bearer {token}\r\n\
@@ -37,6 +51,10 @@ async fn request(service: SocketAddr, method: &str, token: &str, body: Option<&s
     let mut response = Vec::new();
     tcp.read_to_end(&mut response).await?;
     let line = String::from_utf8_lossy(&response);
-    let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).context("no HTTP status")?;
+    let status = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .context("no HTTP status")?;
     Ok(status)
 }

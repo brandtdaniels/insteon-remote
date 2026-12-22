@@ -42,8 +42,11 @@ relay is used.
 ## Build and test
 
     cargo build --release
-    cargo test
-    cargo clippy --all-targets
+    cargo test --locked
+    cargo clippy --all-targets --locked -- -D warnings
+    scripts/build-safari.sh
+
+`rust-toolchain.toml` pins the Rust version, and CI runs these on each pull request.
 
 `serve` reads `INSTEON_PLUGIN_TOKEN` and `--key FILE` (created with mode 0600; a readable key file
 is refused). Without a token it prints the ticket and serves only.
@@ -57,7 +60,7 @@ switch, and sustained relayed throughput.
 
 ## Conventions
 
-No em dash or en dash anywhere, in code, docs or commit messages. Commit messages and pull
-request text carry no attribution lines. A value nobody has checked is marked unverified.
+[AGENTS.md](AGENTS.md) says how to work here, and `scripts/check-repo.sh` checks what a script can. A
+value nobody has checked is marked unverified.
 
 `safari/` holds a throwaway Safari test page that dials a ticket through iroh's relay. See `safari/README.md`.
