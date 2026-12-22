@@ -44,14 +44,17 @@ contract '`X-Insteon-Request: 1`' README.md
 contract 'X-Insteon-Request: 1\r\n' src/register.rs
 
 # A tag can move, so an action is pinned to a commit and an image to a digest.
-if grep -nE '^[^#]*uses:' .github/workflows/*.yml | grep -vE '@([0-9a-f]{40}|sha256:[0-9a-f]{64})( |$)'; then
+if git grep -nE '^[^#]*uses:' -- '.github/workflows/*.yml' '.github/workflows/*.yaml' \
+  | grep -vE 'uses:[[:space:]]*[^[:space:]#]+@([0-9a-f]{40}|sha256:[0-9a-f]{64})([[:space:]]|$)'; then
   problem "An action above isn't pinned to a commit or a digest."
 fi
 
 if [ $# -gt 0 ]; then
-  for commit in $(git rev-list --no-merges "$1..HEAD"); do
+  # Assigned first, so a BASE git can't find stops the script.
+  commits="$(git rev-list --no-merges "$1..HEAD")"
+  for commit in $commits; do
     message="$(git log -1 --format=%B "$commit")"
-    if grep -qiE '^co-authored-by:.*(claude|anthropic)|^claude-session:|generated with \[?claude code|^requested by|claude\.ai/code/' <<< "$message"; then
+    if grep -qiE '^co-authored-by:.*(claude|anthropic)|^claude-session:|generated (with|by) \[?claude code|^requested by|claude\.ai/code/' <<< "$message"; then
       problem "Commit ${commit:0:12} carries an attribution line."
     fi
     if grep -qF -e "$em" -e "$en" <<< "$message"; then
