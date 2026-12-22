@@ -37,6 +37,11 @@ from outside the home with no VPN, no network setup and no relay run by the main
 - A pull request needs a hardware test when it can change whether a request reaches the service or
   what a device is told. It stays a draft until the test ran on its head commit.
 
+## Docs
+
+- A doc says what the repository is now. Reports, results, plans and one-time instructions go in a
+  pull request, not a file. `scripts/check-repo.sh` lists the Markdown files allowed and refuses a date.
+
 ## Before pushing
 
 CI runs the same commands. Say which ones you couldn't run; never report one as passing that didn't.
