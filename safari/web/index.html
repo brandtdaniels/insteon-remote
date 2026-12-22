@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home connection test</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 18px/1.45 -apple-system, system-ui, sans-serif; max-width: 34rem; margin: 0 auto; padding: 24px 20px; }
+  h1 { font-size: 24px; }
+  button { font: inherit; font-weight: 600; width: 100%; min-height: 52px; border: 0; border-radius: 12px; background: #0a62d0; color: #fff; }
+  button:disabled { background: #767676; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; }
+  dt { opacity: .75; } dd { margin: 0; font-variant-numeric: tabular-nums; }
+</style>
+<h1>Home connection test</h1>
+<ol>
+  <li>Wait until the button says Run.</li>
+  <li>Turn off Wi-Fi in Settings, and any VPN. Don't reload this page.</li>
+  <li>Come back and tap Run.</li>
+</ol>
+<button id="run" disabled>Loading…</button>
+<p id="status" role="status"></p>
+<dl id="result"></dl>
+<script type="module">
+  import init, { dial, log } from "./iroh_safari_test.js";
+  const TICKET = "@TICKET@";
+  const run = document.getElementById("run"), status = document.getElementById("status"), result = document.getElementById("result");
+  const show = (name, value) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name; dd.textContent = value; result.append(dt, dd);
+  };
+  // The page's own server is only reachable from home, so an answer means this isn't an outside network.
+  const atHome = async () => {
+    try { return (await fetch("/ping?" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(2500) })).ok; } catch { return false; }
+  };
+  try { await init(); if (location.search === "?log") log(); run.textContent = "Run"; run.disabled = false; }
+  catch (e) { run.textContent = "Couldn't load"; status.textContent = String(e); }
+
+  run.onclick = async () => {
+    run.disabled = true; result.replaceChildren();
+    let probe;
+    try {
+      status.textContent = "Checking the network…";
+      const home = await atHome();
+      show("Network", home ? "still at home" : "outside home");
+      status.textContent = "Connecting…";
+      const start = performance.now();
+      probe = await dial(TICKET);
+      const body = await probe.get("/health");
+      const first = performance.now() - start;
+      show("Answer", body); show("First request", first.toFixed(0) + " ms");
+      const times = []; let failed = 0;
+      for (let i = 1; i <= 20; i++) {
+        status.textContent = `Request ${i} of 20…`;
+        const t = performance.now();
+        try { await probe.get("/health"); times.push(performance.now() - t); } catch { failed++; }
+      }
+      times.sort((a, b) => a - b);
+      const n = times.length, median = n ? (times[(n - 1) >> 1] + times[n >> 1]) / 2 : NaN;
+      show("Then", `${n} of 20 answered`);
+      if (n) { show("Median", median.toFixed(0) + " ms"); show("Slowest", times[n - 1].toFixed(0) + " ms"); }
+      show("Path", probe.path());
+      // Leaves the figures in the Mac's log, so nobody has to copy them.
+      const report = new URLSearchParams({ report: 1, home, first: first.toFixed(0), ok: n, failed, median: median.toFixed(0), slowest: (times[n - 1] ?? NaN).toFixed(0), path: probe.path() });
+      try { await probe.get("/health?" + report); } catch { status.textContent = "Done, but the figures weren't sent to the Mac."; }
+      if (!status.textContent.startsWith("Done")) status.textContent = home ? "Done, but Wi-Fi or a VPN still reaches home. Turn it off and run again." : "Done. The test worked from outside home.";
+    } catch (e) {
+      status.textContent = "Failed: " + (e?.message ?? e);
+    } finally {
+      try { await probe?.close(); } catch {}
+      run.disabled = false; run.textContent = "Run again";
+    }
+  };
+</script>
+</html>

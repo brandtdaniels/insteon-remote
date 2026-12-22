@@ -1,3 +1,6 @@
 /target
 *.key
 .DS_Store
+/safari/target
+/safari/web/*.wasm
+/safari/web/iroh_safari_test*.js
