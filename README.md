@@ -1,8 +1,8 @@
 # insteon-remote
 
 Remote access to an Insteon service, with no VPN and no relay run by the maintainer. This repository
-holds the pieces that are not Swift. The Swift side lives in
-[swift-insteon](https://github.com/brandtdaniels/swift-insteon).
+holds the pieces that are not Swift, and the one Swift package that links iroh. The rest of the Swift
+side lives in [swift-insteon](https://github.com/brandtdaniels/swift-insteon).
 
 ## What is here
 
@@ -13,6 +13,10 @@ holds the pieces that are not Swift. The Swift side lives in
   they do on the LAN.
 - **`safari/`**: test pages that dial a ticket from a phone's browser, with no app to install. See
   [safari/README.md](safari/README.md).
+- **`apple/`** (Swift, IrohLib 1.2.0, which holds iroh 1.7): the library `InsteonIrohTunnel`. Its
+  `IrohTunnel` is the tunnel that swift-insteon's `IrohRouteOpener` asks for a local address. It dials
+  a ticket, listens on a port of 127.0.0.1 and carries each connection as one stream. It needs macOS
+  14.5 or iOS 17.5, the lowest that IrohLib supports.
 
 ## The contract with swift-insteon
 
@@ -49,13 +53,23 @@ relay is used.
 
 `rust-toolchain.toml` pins the Rust version, and CI runs these on each pull request.
 
+The Apple package needs a Mac and a checkout of swift-insteon that has `IrohTunneling`, beside this
+repository or named by `SWIFT_INSTEON_PATH`. CI doesn't build it.
+
+    cd apple
+    swift test
+    INSTEON_TRANSPORT_IROH="$PWD/../target/release/insteon-transport-iroh" swift test
+
+The second run also goes through the Rust transport and n0's public relay, with a stand-in service.
+
 `serve` reads `INSTEON_PLUGIN_TOKEN` and `--key FILE` (created with mode 0600; a readable key file
 is refused). Without a token it prints the ticket and serves only.
 
 ## Unverified
 
 No run has shown a direct (non-relay) path from another network, a change of network during a
-connection, sustained throughput through a relay, or a native iOS client.
+connection, sustained throughput through a relay, or `InsteonIrohTunnel` on an iPhone: it compiles
+for iOS and its tests run on a Mac.
 
 ## Conventions
 

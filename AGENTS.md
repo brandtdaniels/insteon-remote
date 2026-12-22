@@ -50,6 +50,9 @@ CI runs the same commands. Say which ones you couldn't run; never report one as 
     cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
     (cd safari && cargo fmt --check)
     scripts/build-safari.sh
+    (cd apple && swift test)
+
+CI has no Mac, so the last one runs only where somebody runs it.
 
 `scripts/check-repo.sh` holds the rules on dashes, attribution lines, the contract's values, the
 shared ticket file and pinned actions. When a rule can be checked, add it there instead of here.
