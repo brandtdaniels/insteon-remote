@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# The repository's rules that a script can hold. Prints every problem, then fails if there was one.
+#
+#   scripts/check-repo.sh [BASE]
+#
+# With BASE, such as origin/main, it also reads the messages of the commits since BASE.
+# The backquotes below are Markdown's, not a command's.
+# shellcheck disable=SC2016
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+failed=0
+problem() { echo "$1" >&2; failed=1; }
+
+# The em dash and en dash as bytes, so this file holds neither.
+em=$'\xe2\x80\x94' en=$'\xe2\x80\x93'
+if git grep -nIF -e "$em" -e "$en"; then problem "An em dash or en dash is in the lines above."; fi
+
+if [ "$(cat CLAUDE.md)" != "@AGENTS.md" ]; then
+  problem "CLAUDE.md holds only the line @AGENTS.md: instructions go in AGENTS.md, which any agent reads."
+fi
+
+if ! cmp -s src/ticket.rs safari/src/ticket.rs; then
+  problem "safari/src/ticket.rs differs from src/ticket.rs: copy the transport's file over it."
+fi
+
+# The contract with swift-insteon: the README's table and both crates say the same values.
+contract() { # VALUE FILE...
+  local value="$1" file; shift
+  for file in "$@"; do
+    grep -qF -- "$value" "$file" || problem "$file lacks $value, which the contract in README.md fixes."
+  done
+}
+contract 'insteon/http/1`' README.md
+contract 'ALPN: &[u8] = b"insteon/http/1";' src/lib.rs safari/src/lib.rs
+contract '`iroh1:<' README.md
+contract 'PREFIX: &str = "iroh1:";' src/ticket.rs
+contract 'at most 1024 bytes' README.md
+contract 'MAX_LEN: usize = 1024;' src/ticket.rs
+contract 'PUT /api/v1/routes/iroh`' README.md
+contract 'KIND: &str = "iroh";' src/register.rs
+contract '/api/v1/routes/{KIND} ' src/register.rs
+contract '`X-Insteon-Request: 1`' README.md
+contract 'X-Insteon-Request: 1\r\n' src/register.rs
+
+# A tag can move, so an action is pinned to a commit and an image to a digest.
+if git grep -nE '^[^#]*uses:' -- '.github/workflows/*.yml' '.github/workflows/*.yaml' \
+  | grep -vE 'uses:[[:space:]]*[^[:space:]#]+@([0-9a-f]{40}|sha256:[0-9a-f]{64})([[:space:]]|$)'; then
+  problem "An action above isn't pinned to a commit or a digest."
+fi
+
+if [ $# -gt 0 ]; then
+  # Assigned first, so a BASE git can't find stops the script.
+  commits="$(git rev-list --no-merges "$1..HEAD")"
+  for commit in $commits; do
+    message="$(git log -1 --format=%B "$commit")"
+    if grep -qiE '^co-authored-by:.*(claude|anthropic)|^claude-session:|generated (with|by) \[?claude code|^requested by|claude\.ai/code/' <<< "$message"; then
+      problem "Commit ${commit:0:12} carries an attribution line."
+    fi
+    if grep -qF -e "$em" -e "$en" <<< "$message"; then
+      problem "The message of commit ${commit:0:12} has an em dash or en dash."
+    fi
+  done
+fi
+
+[ "$failed" -eq 0 ] && echo "The repository checks pass."
+exit "$failed"

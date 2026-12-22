@@ -1,0 +1,57 @@
+# Working in insteon-remote
+
+Read the [README](README.md) first: it says what is here and holds the contract with swift-insteon.
+These instructions are for any agent. `CLAUDE.md` only points here.
+
+## Objective
+
+This repository serves one of the Insteon project's four objectives, under the number the other
+repositories give it. A pull request's Why section names it and says what goes wrong without the
+change.
+
+**Objective 4: remote control, monitoring and notifications.** A person reaches their Insteon service
+from outside the home with no VPN, no network setup and no relay run by the maintainer.
+
+## What this repository knows
+
+- **It carries bytes.** The transport never reads HTTP and knows no Insteon device, command or
+  message. Authentication, scopes, idempotency and event streams are the service's own, in
+  [swift-insteon](https://github.com/brandtdaniels/swift-insteon). A rule about those goes there.
+- **The contract is the README's table:** the ALPN `insteon/http/1`, the `iroh1` ticket, the `iroh`
+  route and the `routes` scope token. Changing a value breaks deployed clients, so it needs a new
+  version of that value and a matching swift-insteon change, named in the pull request.
+- **The token and the key file are secrets.** Neither appears in output, errors or a test's data.
+  The transport asks for the `routes` scope and nothing wider. The ticket is not a secret.
+- **The service stays on loopback.** `serve` forwards only to a loopback address, and `dial` listens
+  only on one.
+- **Nothing resends a request.** After a lost answer the outcome is unknown, so the caller reads the
+  state before it decides.
+
+## Tests
+
+- Write the failing test first. A test states behavior and waits on an event, never on time; a
+  timeout is only a ceiling that turns a hang into a failure.
+- Tests run a relay of their own and use invented tickets, tokens and services. They don't show that a
+  real network, phone or device works: say which of those a person checked, on which commit, and
+  mark the rest unverified.
+- A pull request needs a hardware test when it can change whether a request reaches the service or
+  what a device is told. It stays a draft until the test ran on its head commit.
+
+## Before pushing
+
+CI runs the same commands. Say which ones you couldn't run; never report one as passing that didn't.
+
+    scripts/check-repo.sh origin/main
+    cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+    (cd safari && cargo fmt --check)
+    scripts/build-safari.sh
+
+`scripts/check-repo.sh` holds the rules on dashes, attribution lines, the contract's values, the
+shared ticket file and pinned actions. When a rule can be checked, add it there instead of here.
+
+## Pull requests
+
+- One logical change per commit, authored by the person who owns the work.
+- Open a draft from `.github/pull_request_template.md`. The Why job holds its shape.
+- Review the diff before marking it ready, and check each finding against the head commit.
+- Never force-push a branch under review; add a commit. Pull requests are squashed into main.
