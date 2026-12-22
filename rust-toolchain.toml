@@ -1,0 +1,6 @@
+# One toolchain for CI and every computer, so a new Rust release can't change what passes.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["wasm32-unknown-unknown"]
