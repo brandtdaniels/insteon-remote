@@ -59,3 +59,5 @@ switch, and sustained relayed throughput.
 
 No em dash or en dash anywhere, in code, docs or commit messages. Commit messages and pull
 request text carry no attribution lines. A value nobody has checked is marked unverified.
+
+`safari/` holds a throwaway Safari test page that dials a ticket through iroh's relay. See `safari/README.md`.
