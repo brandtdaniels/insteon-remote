@@ -1,0 +1,15 @@
+[package]
+name = "insteon-transport-iroh"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Spike: carries the Insteon service's loopback HTTP port over iroh, and registers the iroh route."
+
+[dependencies]
+anyhow = "1"
+iroh = "1"
+tokio = { version = "1", features = ["full"] }
+
+[dev-dependencies]
+iroh = { version = "1", features = ["test-utils"] }
+iroh-relay = "1"
