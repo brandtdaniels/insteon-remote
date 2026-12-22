@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- A user agent: install in ~/Library/LaunchAgents/. Settings: ~/.config/insteon/transport.env (mode 600). -->
+  <key>Label</key>
+  <string>local.insteon-transport-iroh</string>
+
+  <!-- A shell reads the protected settings file, so this file holds no token or address. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>set -a; . "$HOME/.config/insteon/transport.env" || exit 78; exec "$HOME/.local/bin/insteon-transport-iroh" serve --key "$HOME/.config/insteon/iroh.key"</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Restart the process whenever it exits, after at least 10 seconds. -->
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- Replace YOU with your user name: launchd doesn't expand ~ here. -->
+  <key>StandardErrorPath</key>
+  <string>/Users/YOU/Library/Logs/insteon-transport-iroh.log</string>
+  <key>StandardOutPath</key>
+  <string>/Users/YOU/Library/Logs/insteon-transport-iroh.log</string>
+</dict>
+</plist>

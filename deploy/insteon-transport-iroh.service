@@ -1,0 +1,22 @@
+# A systemd user unit: install in ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now insteon-transport-iroh
+#   loginctl enable-linger "$USER"      # keeps it running when you're logged out
+# The settings are in ~/.config/insteon/transport.env (mode 600); this file holds no token or address.
+
+[Unit]
+Description=Insteon iroh transport
+Wants=network-online.target insteon-server.service
+After=network-online.target insteon-server.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=%h/.config/insteon/transport.env
+ExecStart=%h/.local/bin/insteon-transport-iroh serve --key %h/.config/insteon/iroh.key
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

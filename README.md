@@ -52,6 +52,16 @@ relay is used.
 `serve` reads `INSTEON_PLUGIN_TOKEN` and `--key FILE` (created with mode 0600; a readable key file
 is refused). Without a token it prints the ticket and serves only.
 
+## Run it under a supervisor
+
+`deploy/` has a launchd plist and a systemd user unit for `serve`, so it restarts after a crash and
+starts again with the computer. Install the binary as `~/.local/bin/insteon-transport-iroh`. Put the
+`routes` token in `~/.config/insteon/transport.env`, mode 600, as `INSTEON_PLUGIN_TOKEN=...`; neither
+file in `deploy/` holds it. For launchd, copy the plist to `~/Library/LaunchAgents/`, replace `YOU`,
+then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/insteon-transport-iroh.plist`. A launchd
+user agent runs only while you are logged in. For systemd, follow the steps at the top of the unit
+file. The computer must not sleep.
+
 ## Unverified
 
 No run has shown a direct (non-relay) path from another network, a change of network during a
