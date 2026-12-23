@@ -58,6 +58,9 @@ final class ManualClock: Clock, @unchecked Sendable {
     }
   }
 
+  /// Whether no task sleeps on this clock.
+  var isIdle: Bool { lock.withLock { sleepers.isEmpty } }
+
   func advance(by duration: Duration) {
     let due = lock.withLock { () -> [Sleeper] in
       time = time.advanced(by: duration)
@@ -111,12 +114,32 @@ actor Pipe {
 
 }
 
+/// Closed until a test opens it.
+actor Gate {
+  private(set) var isOpen = false
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+  func open() {
+    isOpen = true
+    waiting.forEach { $0.resume() }
+    waiting = []
+  }
+  func pass() async {
+    if !isOpen { await withCheckedContinuation { waiting.append($0) } }
+  }
+}
+
 /// One stream: `sent` is what the tunnel wrote, `answer` what the home side says back.
 final class FakeStream: HomeStream {
   let sent = Pipe()
   let answer = Pipe()
   func read() async throws -> Data { try await answer.read() }
-  func write(_ data: Data) async throws { await sent.write(data) }
+  func write(_ data: Data) async throws {
+    if await refused.isOpen { throw Broken() }
+    await sent.write(data)
+  }
+  /// Makes the next writes fail, as when the home side stops reading.
+  func refuse() async { await refused.open() }
+  private let refused = Gate()
   func finish() async throws { await sent.end() }
   func reset() async { await sent.fail() }
   func stop() async { await answer.fail() }
@@ -133,7 +156,8 @@ final class FakeConnection: HomeConnection, @unchecked Sendable {
   let closes: AsyncStream<Void>
   private let closing: AsyncStream<Void>.Continuation
 
-  init() {
+  init(hasNoStreams: Bool = false) {
+    self.hasNoStreams = hasNoStreams
     (streamsOpened, opened) = AsyncStream.makeStream()
     (closes, closing) = AsyncStream.makeStream()
   }
@@ -142,8 +166,12 @@ final class FakeConnection: HomeConnection, @unchecked Sendable {
   var receivedDatagrams: Int64 { lock.withLock { received } }
   func receiveDatagram() { lock.withLock { received += 1 } }
 
+  /// Makes opening a stream wait forever, as when the home side allows no more.
+  let hasNoStreams: Bool
+
   func openStream() async throws -> any HomeStream {
     if isClosed { throw Broken() }
+    if hasNoStreams { await Gate().pass() }
     let stream = FakeStream()
     lock.withLock { streams.append(stream) }
     opened.yield(stream)
@@ -171,19 +199,37 @@ final class FakeConnection: HomeConnection, @unchecked Sendable {
 /// Dials whatever a test says each dial does.
 actor FakeEndpoint: HomeEndpoint {
 
-  enum Dial { case connect(FakeConnection), fail, hang }
+  enum Dial { case connect(FakeConnection), fail, hang, failAfter(Gate) }
 
   private var plan: [Dial]
   private(set) var dialed: [HomeAddress] = []
   private(set) var isClosed = false
 
-  init(_ plan: [Dial]) { self.plan = plan }
+  init(_ plan: [Dial], hangsOnClose: Bool = false) {
+    self.plan = plan
+    self.hangsOnClose = hangsOnClose
+  }
+
+  private let hangsOnClose: Bool
+  private let closing = Gate()
+  func untilClosed() async { await closing.pass() }
+  private var dialsWanted: [(count: Int, wake: CheckedContinuation<Void, Never>)] = []
+
+  /// Returns once `count` dials have started.
+  func dialing(_ count: Int) async {
+    if dialed.count < count { await withCheckedContinuation { dialsWanted.append((count, $0)) } }
+  }
 
   func connect(to address: HomeAddress) async throws -> any HomeConnection {
     dialed.append(address)
+    dialsWanted.filter { $0.count <= dialed.count }.forEach { $0.wake.resume() }
+    dialsWanted.removeAll { $0.count <= dialed.count }
     switch plan.isEmpty ? .fail : plan.removeFirst() {
     case .connect(let connection): return connection
     case .fail: throw Broken()
+    case .failAfter(let gate):
+      await gate.pass()
+      throw Broken()
     case .hang:
       // iroh's calls don't notice a cancelled task, so this one doesn't either.
       await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
@@ -191,6 +237,10 @@ actor FakeEndpoint: HomeEndpoint {
     }
   }
 
-  func close() async { isClosed = true }
+  func close() async {
+    isClosed = true
+    await closing.open()
+    if hangsOnClose { await Gate().pass() }
+  }
 
 }

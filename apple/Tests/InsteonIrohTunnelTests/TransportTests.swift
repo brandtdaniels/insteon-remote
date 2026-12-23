@@ -11,7 +11,7 @@ private let transport = ProcessInfo.processInfo.environment["INSTEON_TRANSPORT_I
 /// A service that isn't Insteon's: a fixed answer, a large body, an echo and an answer that takes longer
 /// than the tunnel waits for an acknowledgment.
 private let standIn = """
-  import http.server, sys, time
+  import http.server, socket, sys, time
   BODY = open(sys.argv[1], "rb").read()
   class Handler(http.server.BaseHTTPRequestHandler):
       def answer(self, body):
@@ -20,9 +20,22 @@ private let standIn = """
           self.end_headers()
           self.wfile.write(body)
       def do_GET(self):
-          if self.path == "/slow": time.sleep(7)
+          if self.path == "/slow": time.sleep(12)
+          if self.path == "/hold":
+              self.send_response(200)
+              self.send_header("Content-Type", "text/event-stream")
+              self.send_header("Content-Length", "1000")
+              self.end_headers()
+              self.wfile.write(b": open\\n\\n")
+              return time.sleep(60)
           self.answer(BODY if self.path == "/body" else b'{"status":"ok"}')
       def do_POST(self):
+          if self.path == "/refuse":
+              self.send_response(413)
+              self.send_header("Content-Length", "0")
+              self.end_headers()
+              self.connection.shutdown(socket.SHUT_WR)
+              return time.sleep(1)
           self.answer(self.rfile.read(int(self.headers["Content-Length"])))
       def log_message(self, *arguments): pass
   server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -170,6 +183,48 @@ struct TransportTests {
 
     #expect(try await tunnel.openTunnel(to: IrohTicket(parsing: ticket)) == url)
     #expect(try await post(Data("again".utf8), to: url) == Data("again".utf8))
+    await tunnel.close()
+  }
+
+  /// URLSession sends the read again by itself, so noticing and dialing again have to fit in 5 seconds.
+  @Test func aReadAfterTheHomeSideIsKilledFailsWithinFiveSeconds() async throws {
+    let home = try await Home()
+    let tunnel = IrohTunnel()
+    let url = try await tunnel.openTunnel(to: IrohTicket(parsing: home.start()))
+    _ = try await get(url.appending(path: "health"))
+    home.stop(SIGKILL)
+    let elapsed = await ContinuousClock().measure {
+      await #expect(throws: (any Error).self) { try await get(url.appending(path: "health")) }
+    }
+    #expect(elapsed < .seconds(5))
+    await tunnel.close()
+  }
+
+  /// The answer is what matters here, though the request never gets through.
+  @Test func anAnswerBeforeTheRequestIsReadArrives() async throws {
+    let home = try await Home()
+    let tunnel = IrohTunnel()
+    let url = try await tunnel.openTunnel(to: IrohTicket(parsing: home.start()))
+    for _ in 0..<5 {
+      var request = URLRequest(url: url.appending(path: "refuse"))
+      request.httpMethod = "POST"
+      let (_, response) = try await session.upload(for: request, from: home.body)
+      #expect((response as? HTTPURLResponse)?.statusCode == 413)
+    }
+    await tunnel.close()
+  }
+
+  @Test func aQuietStreamToAKilledHomeEnds() async throws {
+    let home = try await Home()
+    let tunnel = IrohTunnel()
+    let url = try await tunnel.openTunnel(to: IrohTicket(parsing: home.start()))
+    // Returns with the head of an answer whose body never comes, like an event stream with no events.
+    let (bytes, _) = try await session.bytes(from: url.appending(path: "hold"))
+    home.stop(SIGKILL)
+    let elapsed = await ContinuousClock().measure {
+      await #expect(throws: (any Error).self) { for try await _ in bytes {} }
+    }
+    #expect(elapsed < .seconds(10))
     await tunnel.close()
   }
 

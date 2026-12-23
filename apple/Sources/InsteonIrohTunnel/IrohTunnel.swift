@@ -7,16 +7,21 @@ import InsteonClient
 /// endpoint. A port listens on 127.0.0.1 only, and each connection to it becomes one stream that
 /// forwards bytes both ways without reading HTTP.
 ///
-/// A home that goes away fails the requests in progress within 5 seconds, and nothing is sent twice:
-/// the outcome of such a request is unknown, so read the state before deciding. The next connection to
-/// the port dials again.
+/// A request to a home that went away fails within 5 seconds. One that the home had already taken, or an
+/// event stream, ends within 9 seconds of the home going silent. The tunnel sends nothing twice: the
+/// outcome of such a request is unknown, so read the state before deciding. Connections to the port are
+/// then refused for 2 seconds, and the next one dials again.
 public actor IrohTunnel: IrohTunneling {
 
   private static let openLimit: Duration = .seconds(5)
 
+  /// How long iroh may take to start. It only opens sockets on this device.
+  private static let startLimit: Duration = .seconds(3)
+
   private let clock: any Clock<Duration>
   private let bind: @Sendable () async throws -> any HomeEndpoint
-  private var endpoint: Task<any HomeEndpoint, any Error>?
+  private var endpoint: (any HomeEndpoint)?
+  private var starting: Task<any HomeEndpoint, any Error>?
   private var links: [Data: HomeLink] = [:]
   private var isClosed = false
 
@@ -46,27 +51,34 @@ public actor IrohTunnel: IrohTunneling {
     return try await link.open(address, limit: Self.openLimit)
   }
 
-  /// Closes every port and connection. The tunnel can't be used again.
+  /// Closes every port and connection, within 5 seconds. The tunnel can't be used again.
   public func close() async {
     isClosed = true
     let open = links.values
     links = [:]
     for link in open { await link.close() }
-    if let endpoint = try? await endpoint?.value { await endpoint.close() }
-    endpoint = nil
+    // One that is still starting is closed when it has started.
+    guard let endpoint else { return }
+    self.endpoint = nil
+    try? await withTimeLimit(Self.openLimit, clock: clock, discard: { _ in }) { await endpoint.close() }
   }
 
   private func sharedEndpoint() async throws -> any HomeEndpoint {
     if isClosed { throw IrohTunnelError.closed }
-    if let endpoint { return try await endpoint.value }
-    let start = Task { [bind] in try await bind() }
-    endpoint = start
-    do {
-      return try await start.value
-    } catch {
-      endpoint = nil
-      throw error
+    if let endpoint { return endpoint }
+    if let starting { return try await starting.value }
+    let start = Task { [bind, clock] in
+      try await withTimeLimit(Self.startLimit, clock: clock, discard: { late in Task { await late.close() } }) { try await bind() }
     }
+    starting = start
+    defer { starting = nil }
+    let started = try await start.value
+    if isClosed {
+      Task { await started.close() }
+      throw IrohTunnelError.closed
+    }
+    endpoint = started
+    return started
   }
 
 }

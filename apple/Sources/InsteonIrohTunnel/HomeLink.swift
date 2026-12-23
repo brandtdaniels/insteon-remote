@@ -7,23 +7,32 @@ actor HomeLink {
   /// time to notice and to fail, a request never hangs past 5 seconds.
   private static let redialLimit: Duration = .seconds(4)
 
-  /// How long after a failed redial clients' connections are refused at once. URLSession sends a read
-  /// that broke twice more, and a client may ask again too: each would wait for a dial of its own, and
-  /// together they would hang far past 5 seconds.
+  /// How long clients' connections are refused at once after the home side was lost with a request in
+  /// progress, or couldn't be dialed again. URLSession sends a read that broke twice more, and a client
+  /// may ask again too: each would wait for a dial of its own, and together they would hang far past 5
+  /// seconds.
   private static let rest: Duration = .seconds(2)
+
+  /// How long a stream may take to open. It opens at once unless the home side allows no more.
+  private static let streamLimit: Duration = .milliseconds(500)
 
   private struct Live {
     let connection: any HomeConnection
     let watch: LivenessWatch
   }
 
+  private struct Dialing {
+    let address: HomeAddress
+    let task: Task<Live, any Error>
+  }
+
   private let endpoint: @Sendable () async throws -> any HomeEndpoint
   private let clock: any Clock<Duration>
-  private var address: HomeAddress
+  private(set) var address: HomeAddress
   private var live: Live?
-  private var dialing: Task<Live, any Error>?
+  private var dialing: Dialing?
   private var listening: Task<LoopbackListener, any Error>?
-  /// Whether the rest after a failed redial is over.
+  /// Whether the rest after a loss is over.
   private var isRested: @Sendable () -> Bool = { true }
   private var isClosed = false
 
@@ -42,7 +51,6 @@ actor HomeLink {
 
   func close() async {
     isClosed = true
-    dialing?.cancel()
     live?.connection.close()
     live = nil
     try? await listening?.value.stop()
@@ -53,7 +61,20 @@ actor HomeLink {
   private func connection(limit: Duration) async throws -> Live {
     if isClosed { throw IrohTunnelError.closed }
     if let live, !live.connection.isClosed { return live }
-    if let dialing { return try await dialing.value }
+    guard let dialing, dialing.address != address else { return try await dial(limit: limit) }
+    // The dial under way uses an older ticket's addresses. If they fail, the new ones may not.
+    let left = clock.countdown(from: limit)
+    do {
+      return try await dialing.task.value
+    } catch {
+      guard left() > .zero else { throw error }
+      return try await dial(limit: left())
+    }
+  }
+
+  /// Dials the address, or joins the dial to it that is under way.
+  private func dial(limit: Duration) async throws -> Live {
+    if let dialing, dialing.address == address { return try await dialing.task.value }
     let dial = Task { [address, clock, endpoint] in
       do {
         let connection = try await withTimeLimit(limit, clock: clock, discard: { $0.close() }) {
@@ -67,8 +88,8 @@ actor HomeLink {
         throw IrohTunnelError.unreachable
       }
     }
-    dialing = dial
-    defer { dialing = nil }
+    dialing = Dialing(address: address, task: dial)
+    defer { if dialing?.task == dial { dialing = nil } }
     let made = try await dial.value
     if isClosed {
       made.connection.close()
@@ -78,7 +99,7 @@ actor HomeLink {
     return made
   }
 
-  /// The connection for a client of the port, or an error at once if a redial has just failed.
+  /// The connection for a client of the port, or an error at once if the home side was just lost.
   private func connectionForClient() async throws -> Live {
     guard isRested() || live?.connection.isClosed == false else { throw IrohTunnelError.unreachable }
     do {
@@ -87,6 +108,11 @@ actor HomeLink {
       isRested = clock.passed(Self.rest)
       throw error
     }
+  }
+
+  /// Starts the rest if an answer broke because the connection was lost, and not its stream alone.
+  private func lostAnswer(on connection: any HomeConnection) {
+    if connection.isClosed { isRested = clock.passed(Self.rest) }
   }
 
   private func listener() async throws -> LoopbackListener {
@@ -120,15 +146,27 @@ actor HomeLink {
   /// Carries one client connection. Nothing was sent before the stream opens, so dialing again here
   /// resends nothing.
   private nonisolated func serve(_ local: LocalConnection) async {
-    guard let live = try? await connectionForClient(), let stream = try? await live.connection.openStream() else {
+    guard let live = try? await connectionForClient(), let stream = try? await openStream(on: live.connection) else {
       return local.abort()
     }
-    await forward(local, stream, watch: live.watch)
+    await forward(local, stream, watch: live.watch) { [weak self] in await self?.lostAnswer(on: live.connection) }
+  }
+
+  private nonisolated func openStream(on connection: any HomeConnection) async throws -> any HomeStream {
+    try await withTimeLimit(Self.streamLimit, clock: clock, discard: { late in Task { await late.reset(); await late.stop() } }) {
+      try await connection.openStream()
+    }
   }
 
 }
 
 extension Clock where Duration == Swift.Duration {
+
+  /// How much of `limit` is left, counted from this call.
+  fileprivate func countdown(from limit: Duration) -> @Sendable () -> Duration {
+    let start = now
+    return { limit - start.duration(to: now) }
+  }
 
   /// Whether `duration` has passed since this call.
   fileprivate func passed(_ duration: Duration) -> @Sendable () -> Bool {

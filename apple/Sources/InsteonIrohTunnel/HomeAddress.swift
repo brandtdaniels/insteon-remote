@@ -23,11 +23,19 @@ struct HomeAddress: Equatable, Sendable {
 }
 
 /// The URL with no dot at the end of its host. `relay.example.` and `relay.example` are one host, but
-/// WebKit's stack refuses the first, and iroh takes two spellings for two relays.
+/// WebKit's stack refuses the first.
 func withoutTrailingDot(_ url: String) -> String {
   guard var parts = URLComponents(string: url), let host = parts.host, host.hasSuffix("."), host.count > 1 else { return url }
   parts.host = String(host.dropLast())
   return parts.string ?? url
+}
+
+/// The relay as `known` spells it, whether or not its host ends in a dot there.
+///
+/// iroh takes two spellings for two relays and would connect to one relay twice under one id, of which
+/// the relay keeps only the later. Its own list and what a home publishes for lookup have the dot.
+func spelled(_ relay: String, as known: [String]) -> String {
+  known.first { withoutTrailingDot($0) == withoutTrailingDot(relay) } ?? relay
 }
 
 /// 52 characters hold 32 bytes and 4 bits that have to be zero.

@@ -46,4 +46,12 @@ struct HomeAddressTests {
     #expect(try HomeAddress(IrohTicket(parsing: "iroh1:\(endpoint),r=\(relay)")).relay == expected)
   }
 
+  /// The home publishes its relay as iroh spells it. A second spelling would be a second relay.
+  @Test func aRelayThatIrohKnowsIsSpelledAsIrohDoes() {
+    let known = ["https://one.example./", "https://two.example/"]
+    #expect(spelled("https://one.example/", as: known) == "https://one.example./")
+    #expect(spelled("https://two.example/", as: known) == "https://two.example/")
+    #expect(spelled("https://own.example/", as: known) == "https://own.example/")
+  }
+
 }

@@ -95,22 +95,91 @@ struct IrohTunnelTests {
   // MARK: Failing
 
   @Test func anOpenThatGetsNoAnswerFailsAfterFiveSeconds() async throws {
-    let tunnel = tunnel(FakeEndpoint([.hang]))
+    let endpoint = FakeEndpoint([.hang])
+    let tunnel = tunnel(endpoint)
     let open = Task { try await tunnel.openTunnel(to: ticket()) }
+    await endpoint.dialing(1)
     await clock.sleeping()
     clock.advance(by: .seconds(5))
     await #expect(throws: IrohTunnelError.timedOut) { try await open.value }
   }
 
-  @Test func anEndpointThatNeverStartsFailsTheOpenAfterFiveSeconds() async throws {
+  @Test func anEndpointThatNeverStartsFailsTheOpenWithinFiveSeconds() async throws {
     let tunnel = IrohTunnel(clock: clock) {
       await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
       throw Broken()
     }
     let open = Task { try await tunnel.openTunnel(to: ticket()) }
-    await clock.sleeping()
+    await clock.sleeping(2)
     clock.advance(by: .seconds(5))
     await #expect(throws: IrohTunnelError.timedOut) { try await open.value }
+  }
+
+  /// A start that hangs isn't waited for again, and one that ends too late isn't left open.
+  @Test func anEndpointThatNeverStartedIsStartedAgain() async throws {
+    let binds = Counter()
+    let gate = Gate()
+    let late = FakeEndpoint([])
+    let endpoint = FakeEndpoint([.connect(FakeConnection())])
+    let tunnel = IrohTunnel(clock: clock) {
+      await binds.add()
+      if await binds.count > 1 { return endpoint }
+      await gate.pass()
+      return late
+    }
+    let open = Task { try await tunnel.openTunnel(to: ticket()) }
+    await clock.sleeping(2)
+    clock.advance(by: .seconds(3))
+    await #expect(throws: IrohTunnelError.timedOut) { try await open.value }
+
+    _ = try await tunnel.openTunnel(to: ticket())
+    #expect(await binds.count == 2)
+    await gate.open()
+    await late.untilClosed()
+    await tunnel.close()
+  }
+
+  @Test func closingDoesntWaitForAnEndpointThatNeverStarts() async throws {
+    let tunnel = IrohTunnel(clock: clock) {
+      await Gate().pass()
+      throw Broken()
+    }
+    let open = Task { try await tunnel.openTunnel(to: ticket()) }
+    await clock.sleeping(2)
+    await tunnel.close()
+    await #expect(throws: IrohTunnelError.closed) { try await tunnel.openTunnel(to: ticket()) }
+    clock.advance(by: .seconds(5))
+    await #expect(throws: IrohTunnelError.self) { try await open.value }
+  }
+
+  @Test func closingDoesntWaitForAnEndpointThatNeverCloses() async throws {
+    let endpoint = FakeEndpoint([.connect(FakeConnection())], hangsOnClose: true)
+    let tunnel = tunnel(endpoint)
+    _ = try await tunnel.openTunnel(to: ticket())
+    let close = Task { await tunnel.close() }
+    await endpoint.untilClosed()
+    await clock.sleeping()
+    clock.advance(by: .seconds(5))
+    await close.value
+  }
+
+  /// The dial under way uses the addresses of the ticket that started it.
+  @Test func anOpenWithNewAddressesOutlivesAFailedDialToTheOldOnes() async throws {
+    let gate = Gate()
+    let endpoint = FakeEndpoint([.failAfter(gate), .connect(FakeConnection())])
+    let (first, second) = try (HomeAddress(ticket(port: 49694)), HomeAddress(ticket(port: 50000)))
+    let link = HomeLink(address: first, clock: clock) { endpoint }
+    let old = Task { try await link.open(first, limit: .seconds(5)) }
+    await endpoint.dialing(1)
+    let new = Task { try await link.open(second, limit: .seconds(5)) }
+    // The link takes the address and joins the dial in one step.
+    while await link.address != second { await Task.yield() }
+    await gate.open()
+
+    await #expect(throws: IrohTunnelError.unreachable) { try await old.value }
+    _ = try await new.value
+    #expect(await endpoint.dialed.map(\.direct) == [["192.0.2.20:49694"], ["192.0.2.20:50000"]])
+    await link.close()
   }
 
   @Test func aFailedDialCanBeTriedAgain() async throws {
@@ -214,6 +283,34 @@ struct IrohTunnelTests {
     await tunnel.close()
   }
 
+  /// A service may refuse a request before it has read all of it, such as with 401 or 413.
+  @Test func anAnswerToARequestTheHomeStoppedReadingArrives() async throws {
+    let home = FakeConnection()
+    let tunnel = tunnel(FakeEndpoint([.connect(home)]))
+    let client = connect(try await tunnel.openTunnel(to: ticket()))
+
+    try await client.write(Data("first".utf8))
+    let stream = await home.nextStream()
+    #expect(try await stream.sent.read() == Data("first".utf8))
+    await stream.refuse()
+    try await client.write(Data("unwanted".utf8))
+    await #expect(throws: Broken.self) { while try await !stream.sent.read().isEmpty {} }
+    try await client.write(Data("unwanted".utf8))
+    await stream.answer.write(Data("refused".utf8))
+    await stream.answer.end()
+    #expect(try await readToEnd(client) == Data("refused".utf8))
+    await tunnel.close()
+  }
+
+  @Test func aHomeThatAllowsNoStreamBreaksTheConnection() async throws {
+    let tunnel = tunnel(FakeEndpoint([.connect(FakeConnection(hasNoStreams: true))]))
+    let client = connect(try await tunnel.openTunnel(to: ticket()))
+    await clock.sleeping()
+    clock.advance(by: .milliseconds(500))
+    await #expect(throws: (any Error).self) { try await readToEnd(client) }
+    await tunnel.close()
+  }
+
   // MARK: A home that goes away
 
   @Test func aHomeThatStopsAnsweringFailsTheRequestWithinFourSeconds() async throws {
@@ -223,46 +320,91 @@ struct IrohTunnelTests {
 
     try await client.write(Data("ask".utf8))
     _ = try await home.nextStream().sent.read()
-    for _ in 0..<3 {
-      await clock.sleeping()
-      clock.advance(by: .seconds(1))
-    }
+    await tick(4)
     await home.untilClosed()
     await #expect(throws: (any Error).self) { try await readToEnd(client) }
     await tunnel.close()
   }
 
+  /// URLSession sends a read that broke again at once: a dial for it would add 4 seconds.
+  @Test func connectionsRightAfterASilentHomeAreBrokenWithoutADial() async throws {
+    let home = FakeConnection()
+    let endpoint = FakeEndpoint([.connect(home), .hang])
+    let tunnel = tunnel(endpoint)
+    let url = try await tunnel.openTunnel(to: ticket())
+    let client = connect(url)
+    try await client.write(Data("ask".utf8))
+    _ = try await home.nextStream().sent.read()
+    await tick(4)
+    await #expect(throws: (any Error).self) { try await readToEnd(client) }
+
+    let again = connect(url)
+    await #expect(throws: (any Error).self) { try await readToEnd(again) }
+    #expect(await endpoint.dialed.count == 1)
+    await tunnel.close()
+  }
+
+  /// Moves the clock through `count` of the watch's looks.
+  private func tick(_ count: Int) async {
+    for _ in 0..<count {
+      await clock.sleeping()
+      clock.advance(by: .seconds(1))
+    }
+  }
+
   @Test func aSlowAnswerIsNotAHomeThatWentAway() async throws {
     let home = FakeConnection()
     let watch = LivenessWatch(connection: home, clock: clock)
-
+    await watch.streamOpened()
     await watch.willSend()
-    await clock.sleeping()
-    home.receiveDatagram()  // The acknowledgment, with no answer yet.
-    clock.advance(by: .seconds(1))
-    await watch.untilIdle()
-    clock.advance(by: .seconds(60))
+    for _ in 0..<12 {
+      // The acknowledgment, then iroh's heartbeats every 5 seconds, with no answer yet.
+      home.receiveDatagram()
+      await tick(5)
+    }
     #expect(!home.isClosed)
+    await watch.streamClosed()
+  }
+
+  @Test func aHomeThatGoesSilentWhileAStreamIsQuietIsClosed() async throws {
+    let home = FakeConnection()
+    let watch = LivenessWatch(connection: home, clock: clock)
+    await watch.streamOpened()
+    await watch.willSend()
+    home.receiveDatagram()
+    await tick(8)
+    await clock.sleeping()
+    #expect(!home.isClosed)
+    clock.advance(by: .seconds(1))
+    await home.untilClosed()
   }
 
   @Test func aSendAfterAnAnsweredOneIsWatchedFromItsOwnStart() async throws {
     let home = FakeConnection()
     let watch = LivenessWatch(connection: home, clock: clock)
-
+    await watch.streamOpened()
     await watch.willSend()
-    await clock.sleeping()
-    clock.advance(by: .seconds(1))
+    await tick(3)
     await clock.sleeping()
     home.receiveDatagram()
     await watch.willSend()
-    for _ in 0..<2 {
-      clock.advance(by: .seconds(1))
-      await clock.sleeping()
-      #expect(!home.isClosed)
-    }
+    await tick(3)
+    await clock.sleeping()
+    #expect(!home.isClosed)
     clock.advance(by: .seconds(1))
-    await watch.untilIdle()
-    #expect(home.isClosed)
+    await home.untilClosed()
+  }
+
+  @Test func aConnectionWithNoStreamIsNotWatched() async throws {
+    let home = FakeConnection()
+    let watch = LivenessWatch(connection: home, clock: clock)
+    await watch.streamOpened()
+    await watch.willSend()
+    await clock.sleeping()
+    await watch.streamClosed()
+    #expect(clock.isIdle)
+    clock.advance(by: .seconds(60))
+    #expect(!home.isClosed)
   }
 
   @Test func theNextConnectionDialsAgainOnTheSameAddress() async throws {
