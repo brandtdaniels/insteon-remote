@@ -21,7 +21,7 @@ if [ "$(cat CLAUDE.md)" != "@AGENTS.md" ]; then
 fi
 
 # A doc says what the repository is now, so a dated report or a one-time plan has no file here.
-docs="$(git ls-files '*.md' '*.markdown' '*.rst' '*.adoc' '*.txt' | grep -vxE '(safari/)?README\.md|AGENTS\.md|CLAUDE\.md|\.github/pull_request_template\.md' || true)"
+docs="$(git ls-files '*.md' '*.markdown' '*.rst' '*.adoc' '*.txt' | grep -vxE '(safari/)?README\.md|AGENTS\.md|CLAUDE\.md|\.github/pull_request_template\.md|docs/adr/(README|[0-9]{4}-[a-z0-9-]+)\.md' || true)"
 if [ -n "$docs" ]; then
   echo "$docs" >&2
   problem "The docs above aren't in the allowed list. Put lasting facts in a README and results in the pull request."
