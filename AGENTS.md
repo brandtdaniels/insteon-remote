@@ -3,6 +3,9 @@
 Read the [README](README.md) first: it says what is here and holds the contract with swift-insteon.
 These instructions are for any agent. `CLAUDE.md` only points here.
 
+A decision that outlives its pull request gets a record in [docs/adr](docs/adr/README.md), in the
+same pull request.
+
 ## Purpose
 
 A person reaches their Insteon service from outside the home with no VPN, no network setup and no
