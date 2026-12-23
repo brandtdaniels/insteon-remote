@@ -3,14 +3,10 @@
 Read the [README](README.md) first: it says what is here and holds the contract with swift-insteon.
 These instructions are for any agent. `CLAUDE.md` only points here.
 
-## Objective
+## Purpose
 
-This repository serves one of the Insteon project's two objectives, under the number the other
-repositories give it. A pull request's Why section names it and says what goes wrong without the
-change.
-
-**Objective 2: remote control, monitoring and notifications.** A person reaches their Insteon service
-from outside the home with no VPN, no network setup and no relay run by the maintainer.
+A person reaches their Insteon service from outside the home with no VPN, no network setup and no
+relay run by the maintainer. A pull request's Why section says what goes wrong without the change.
 
 ## What this repository knows
 
