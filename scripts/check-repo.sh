@@ -64,9 +64,12 @@ held() { # MESSAGE GIT_GREP_ARGUMENTS...
   if git grep -nE "$@"; then problem "$message"; fi
 }
 
-# The only API the transport calls is the one that registers its route.
-if git grep -noE '/api/[A-Za-z0-9_{}./-]*' -- "${product[@]}" | grep -vE ':/api/v1/routes/'; then
+# The only API the transport calls is the one that registers its route, with or without a first slash.
+if git grep -noE '(^|[^A-Za-z0-9_.-])/?api/v[0-9][A-Za-z0-9_{}./-]*' -- "${product[@]}" | grep -vE 'api/v1/routes/'; then
   problem "The transport calls only /api/v1/routes/: another API path belongs to swift-insteon."
+fi
+if git grep -nF safari -- "${product[@]}" tests Cargo.toml apple/Package.swift; then
+  problem "A line above reaches into safari/, whose test pages the transport can't depend on."
 fi
 held "Only src/register.rs writes HTTP: everything else forwards bytes without reading them." \
   -i 'Authorization|Bearer |Content-Length|Content-Type|Idempotency|X-Insteon' -- "${product[@]}" ':!src/register.rs'
@@ -75,19 +78,35 @@ held "A line above names an Insteon device, link or message, which the transport
 held "A line above holds an Insteon device address." \
   '\b[0-9A-F]{2}\.[0-9A-F]{2}\.[0-9A-F]{2}\b' -- "${product[@]}"
 
-# InsteonClient is there for the tunnel's protocol and its ticket. Its other types act on the service.
-held "A line above uses more of InsteonClient than IrohTunneling and IrohTicket." \
-  '\b(ClientConnection|ClientPairing|ClientEvents?|ConnectionCalls|ConnectionEvents|PairingStore|(Device|Scene|Service|Wire)[A-Z][A-Za-z]*|Devices?|Scenes?|Controller)\b' -- apple/Sources
+# InsteonClient is there for the tunnel's protocol and its ticket. Its other types act on the
+# service, and Swift can't import two types alone, so each other one is named. Comments may name them.
+others='ClientConnection|ClientEvents?|ClientPairing|ConnectionCalls|ConnectionError|ConnectionEvents'
+others+='|ConnectionPath(Error)?|InMemorySecretStore|IrohRouteOpener|LocalHubPath|PairingStore|PathFailure'
+others+='|RouteOpening|SecretStore|(Device|Scene|Service)[A-Z][A-Za-z]*'
+if git ls-files -z -- apple/Sources | xargs -0 awk -v others="(^|[^A-Za-z0-9_])($others)([^A-Za-z0-9_]|\$)" \
+  '{ code = $0; sub(/\/\/.*/, "", code) } code ~ others { print FILENAME ":" FNR ":" $0; found = 1 } END { exit !found }'; then
+  problem "A line above uses more of InsteonClient than IrohTunneling and IrohTicket."
+fi
 
 # A new dependency or import is how knowledge gets in, so each one is named here.
 if grep -E '^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*((public|package|internal|private|fileprivate)[[:space:]]+)?import[[:space:]]' -r apple/Sources \
   | grep -vE 'import (Foundation|InsteonClient|IrohLib|Network)$'; then
   problem "The Swift tunnel imports only Foundation, InsteonClient, IrohLib and Network."
 fi
-crates="$(awk '/^\[/ { listed = ($0 ~ /dependencies\]$/); if ($0 ~ /dependencies\./) print; next }
-  listed && /^[^#[:space:]]/ { sub(/[[:space:]]*=.*/, ""); print }' Cargo.toml)"
+# Cargo reads its own manifest, so a renamed crate or another way of writing the table counts too.
+metadata="$(cargo metadata --no-deps --format-version 1)"
+crates="$(python3 -c 'import json, sys
+for package in json.load(sys.stdin)["packages"]:
+    for dependency in package["dependencies"]:
+        print(dependency["name"])' <<< "$metadata")"
 if grep -vxE 'anyhow|iroh|iroh-relay|tokio' <<< "$crates"; then
   problem "Cargo.toml adds a dependency above: the transport depends only on anyhow, iroh, iroh-relay and tokio."
+fi
+entries="$(grep -oE '\.(package|product)\([^)]*\)?' apple/Package.swift)"
+if grep -vxF -e '.package(url: "https://github.com/n0-computer/iroh-ffi", exact: "1.2.0")' \
+  -e '.package(path: swiftInsteon)' -e '.product(name: "IrohLib", package: "iroh-ffi")' \
+  -e '.product(name: "InsteonClient", package: "swift-insteon")' <<< "$entries"; then
+  problem "apple/Package.swift adds a dependency above: it takes only IrohLib and InsteonClient."
 fi
 
 # A tag can move, so an action is pinned to a commit and an image to a digest.
