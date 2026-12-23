@@ -7,10 +7,11 @@ import InsteonClient
 /// endpoint. A port listens on 127.0.0.1 only, and each connection to it becomes one stream that
 /// forwards bytes both ways without reading HTTP.
 ///
-/// A request to a home that went away fails within 5 seconds. One that the home had already taken, or an
-/// event stream, ends within 9 seconds of the home going silent. The tunnel sends nothing twice: the
-/// outcome of such a request is unknown, so read the state before deciding. Connections to the port are
-/// then refused for 2 seconds, and the next one dials again.
+/// A request to a home that went away normally fails within 5 seconds, or 9 when the home disappears at
+/// the moment the request is sent: packets the relay still delivers look like a live home. One that the
+/// home had already taken, or an event stream, ends within 9 seconds of the home going silent. The tunnel
+/// sends nothing twice: the outcome of such a request is unknown, so read the state before deciding.
+/// Connections to the port are then refused for 2 seconds, and the next one dials again.
 public actor IrohTunnel: IrohTunneling {
 
   private static let openLimit: Duration = .seconds(5)

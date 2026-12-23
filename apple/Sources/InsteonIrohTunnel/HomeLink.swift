@@ -4,7 +4,7 @@ import Foundation
 actor HomeLink {
 
   /// How long a client's connection waits for the home endpoint to be dialed again, so that with the
-  /// time to notice and to fail, a request never hangs past 5 seconds.
+  /// time to notice and to fail, a request normally fails within 5 seconds. ``IrohTunnel`` says when not.
   private static let redialLimit: Duration = .seconds(4)
 
   /// How long clients' connections are refused at once after the home side was lost with a request in
