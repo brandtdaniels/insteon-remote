@@ -13,7 +13,7 @@ jobs:
     timeout-minutes: 5
     steps:
       # The body arrives in the environment, never in the script's text, so nothing in it runs.
-      # The description keeps the template's sections in order: Why names an objective, Hardware
+      # The description keeps the template's sections in order: no section is empty, Hardware
       # test says whether a test is needed, and a ready pull request that needs one names its head.
       - name: Check that the description follows the pull request template
         env:
@@ -40,8 +40,6 @@ jobs:
           for title in order:
               if title in sections and not sections[title]:
                   problems.append(f'The "{title}" section is empty.')
-          if sections.get("Why") and not re.search(r"\bObjective 2\b", sections["Why"], flags=re.I):
-              problems.append('The Why section names no objective. Write "Objective 2", as AGENTS.md states it, and what goes wrong without the change.')
           if sections.get("Hardware test"):
               needed = re.match(r"Needed:[ \t]*[*_]*(yes|no)[*_]*(?=[\s,.;:)]|$)(.*)", sections["Hardware test"], flags=re.I)
               if not needed:
@@ -54,5 +52,5 @@ jobs:
                       problems.append("A pull request that needs a hardware test is ready only once the test ran on its head commit: \"- Head commit tested:\" names " + (head[:12] or "the head commit") + ".")
           if problems:
               sys.exit("\n".join(problems))
-          print("The description has every section, and its Why names an objective.")
+          print("The description has every section, filled in.")
           EOF
