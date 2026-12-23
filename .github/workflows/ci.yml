@@ -28,6 +28,8 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: scripts/check-repo.sh ${BASE_REF:+"origin/$BASE_REF"}
+      - name: Check that the repository checks refuse what they should
+        run: scripts/test-check-repo.sh
       - name: Check the shell scripts
         run: shellcheck scripts/*.sh
       - name: Lint the workflows

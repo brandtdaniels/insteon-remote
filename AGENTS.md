@@ -5,17 +5,18 @@ These instructions are for any agent. `CLAUDE.md` only points here.
 
 ## Objective
 
-This repository serves one of the Insteon project's four objectives, under the number the other
+This repository serves one of the Insteon project's two objectives, under the number the other
 repositories give it. A pull request's Why section names it and says what goes wrong without the
 change.
 
-**Objective 4: remote control, monitoring and notifications.** A person reaches their Insteon service
+**Objective 2: remote control, monitoring and notifications.** A person reaches their Insteon service
 from outside the home with no VPN, no network setup and no relay run by the maintainer.
 
 ## What this repository knows
 
 - **It carries bytes.** The transport never reads HTTP and knows no Insteon device, command or
-  message. Authentication, scopes, idempotency and event streams are the service's own, in
+  message; `scripts/check-repo.sh` holds `src/` and `apple/` to that. The test pages in `safari/`
+  name the service's API, so nothing else depends on them. Authentication, scopes, idempotency and event streams are the service's own, in
   [swift-insteon](https://github.com/brandtdaniels/swift-insteon). A rule about those goes there.
 - **The contract is the README's table:** the ALPN `insteon/http/1`, the `iroh1` ticket, the `iroh`
   route and the `routes` scope token. Changing a value breaks deployed clients, so it needs a new
@@ -47,6 +48,7 @@ from outside the home with no VPN, no network setup and no relay run by the main
 CI runs the same commands. Say which ones you couldn't run; never report one as passing that didn't.
 
     scripts/check-repo.sh origin/main
+    scripts/test-check-repo.sh
     cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
     (cd safari && cargo fmt --check)
     scripts/build-safari.sh
@@ -55,7 +57,8 @@ CI runs the same commands. Say which ones you couldn't run; never report one as 
 CI has no Mac, so the last one runs only where somebody runs it.
 
 `scripts/check-repo.sh` holds the rules on dashes, attribution lines, the contract's values, the
-shared ticket file and pinned actions. When a rule can be checked, add it there instead of here.
+shared ticket file, pinned actions and what the transport may
+know and depend on. `scripts/test-check-repo.sh` shows that the last one refuses. When a rule can be checked, add it there instead of here.
 
 ## Pull requests
 
