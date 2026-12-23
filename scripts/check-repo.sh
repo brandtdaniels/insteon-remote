@@ -43,6 +43,7 @@ contract() { # VALUE FILE...
 }
 contract 'insteon/http/1`' README.md
 contract 'ALPN: &[u8] = b"insteon/http/1";' src/lib.rs safari/src/lib.rs
+contract 'Data("insteon/http/1".utf8)' apple/Sources/InsteonIrohTunnel/IrohHomeEndpoint.swift
 contract '`iroh1:<' README.md
 contract 'PREFIX: &str = "iroh1:";' src/ticket.rs
 contract 'at most 1024 bytes' README.md

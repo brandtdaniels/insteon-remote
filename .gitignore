@@ -4,3 +4,5 @@
 /safari/target
 /safari/web/*.wasm
 /safari/web/iroh_safari_test*.js
+/apple/.build
+/apple/.swiftpm
