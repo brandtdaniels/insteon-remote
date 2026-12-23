@@ -54,6 +54,42 @@ contract '/api/v1/routes/{KIND} ' src/register.rs
 contract '`X-Insteon-Request: 1`' README.md
 contract 'X-Insteon-Request: 1\r\n' src/register.rs
 
+# The transport carries bytes: the Rust in src/ and the Swift in apple/ know no Insteon device,
+# command or message. safari/ holds test pages, which may name the service's API, so nothing
+# outside safari/ may depend on it.
+product=(src apple/Sources)
+
+held() { # MESSAGE GIT_GREP_ARGUMENTS...
+  local message="$1"; shift
+  if git grep -nE "$@"; then problem "$message"; fi
+}
+
+# The only API the transport calls is the one that registers its route.
+if git grep -noE '/api/[A-Za-z0-9_{}./-]*' -- "${product[@]}" | grep -vE ':/api/v1/routes/'; then
+  problem "The transport calls only /api/v1/routes/: another API path belongs to swift-insteon."
+fi
+held "Only src/register.rs writes HTTP: everything else forwards bytes without reading them." \
+  -i 'Authorization|Bearer |Content-Length|Content-Type|Idempotency|X-Insteon' -- "${product[@]}" ':!src/register.rs'
+held "A line above names an Insteon device, link or message, which the transport knows nothing of." \
+  -i 'all-?link|modem|dimmer|keypad|thermostat|sprinkler|\bhub ?(2|pro)\b|\bscenes?\b' -- "${product[@]}"
+held "A line above holds an Insteon device address." \
+  '\b[0-9A-F]{2}\.[0-9A-F]{2}\.[0-9A-F]{2}\b' -- "${product[@]}"
+
+# InsteonClient is there for the tunnel's protocol and its ticket. Its other types act on the service.
+held "A line above uses more of InsteonClient than IrohTunneling and IrohTicket." \
+  '\b(ClientConnection|ClientPairing|ClientEvents?|ConnectionCalls|ConnectionEvents|PairingStore|(Device|Scene|Service|Wire)[A-Z][A-Za-z]*|Devices?|Scenes?|Controller)\b' -- apple/Sources
+
+# A new dependency or import is how knowledge gets in, so each one is named here.
+if grep -E '^[[:space:]]*(@[A-Za-z_]+[[:space:]]+)*((public|package|internal|private|fileprivate)[[:space:]]+)?import[[:space:]]' -r apple/Sources \
+  | grep -vE 'import (Foundation|InsteonClient|IrohLib|Network)$'; then
+  problem "The Swift tunnel imports only Foundation, InsteonClient, IrohLib and Network."
+fi
+crates="$(awk '/^\[/ { listed = ($0 ~ /dependencies\]$/); if ($0 ~ /dependencies\./) print; next }
+  listed && /^[^#[:space:]]/ { sub(/[[:space:]]*=.*/, ""); print }' Cargo.toml)"
+if grep -vxE 'anyhow|iroh|iroh-relay|tokio' <<< "$crates"; then
+  problem "Cargo.toml adds a dependency above: the transport depends only on anyhow, iroh, iroh-relay and tokio."
+fi
+
 # A tag can move, so an action is pinned to a commit and an image to a digest.
 if git grep -nE '^[^#]*uses:' -- '.github/workflows/*.yml' '.github/workflows/*.yaml' \
   | grep -vE 'uses:[[:space:]]*[^[:space:]#]+@([0-9a-f]{40}|sha256:[0-9a-f]{64})([[:space:]]|$)'; then
