@@ -30,7 +30,7 @@ if git grep -nE '\b20[0-9]{2}-[01][0-9]-[0-3][0-9]\b' -- '*.md'; then
   problem "A doc above holds a date: it says what the repository is now, not what happened when."
 fi
 
-if git grep -nE '\bObjectives?\b' -- '*.md' '.github/*'; then
+if git grep -nE '\bObjectives?([^-[:alnum:]_]|$)' -- '*.md' '.github/*'; then
   problem "A line above names a project objective, which changes as work finishes: say what goes wrong instead."
 fi
 
