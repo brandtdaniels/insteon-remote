@@ -5,7 +5,7 @@ claude.ai session or project link: the job fails a description that has one. -->
 
 ## Why
 
-<!-- Which objective this serves, written as "Objective 4" (AGENTS.md states it), and what goes
+<!-- Which objective this serves, written as "Objective 2" (AGENTS.md states it), and what goes
 wrong without it. -->
 
 ## What changes
