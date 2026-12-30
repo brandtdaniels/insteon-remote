@@ -66,8 +66,16 @@ expect refused "another email" GIT_AUTHOR_EMAIL=other@example.com -- -m "Change"
 expect refused "a co-author" -- -m "Change" -m "Co-Authored-By: Agent <agent@example.com>"
 expect refused "a session trailer" -- -m "Change" -m "Claude-Session: https://example.com/1"
 expect refused "a session link" -- -m "Change" -m "https://claude.ai/code/session_1"
-expect refused "a requested-by line" -- -m "Change" -m "Requested by someone"
+expect accepted "a body line that starts with requested by" -- -m "Change" -m "requested by its cursor."
+expect refused "a requested-by line" -- -m "Change" -m "Requested by: someone"
 expect refused "a generated-by line" -- -m "Change" -m "Generated with [Claude Code](https://example.com)"
+
+# A commit from before the script keeps its author, but a squash merge would carry its message.
+git -C "$repo" reset -q --hard "$start"
+"${agent[@]}" git -C "$repo" commit -q --allow-empty -m "Old work" -m "Claude-Session: https://example.com/1"
+old="$(git -C "$repo" rev-parse HEAD)"
+"${owner[@]}" git -C "$repo" -c core.hooksPath=/dev/null merge -q --no-ff -m "Take main" "$base"
+if check "$base" > /dev/null 2>&1; then echo "not refused: an old commit's session line ($old)" >&2; failed=1; fi
 
 # Removing the script from the tree doesn't lift the rule from the commit that removes it.
 git -C "$repo" reset -q --hard "$base"

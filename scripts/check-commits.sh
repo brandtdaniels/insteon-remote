@@ -6,8 +6,9 @@
 #   scripts/check-commits.sh --commit-msg FILE  the commit being made, as .githooks/commit-msg does
 #   scripts/check-commits.sh --setup            set this clone's identity and hooks
 #
-# A commit is checked when it, or a parent of it, holds this script: history from before it is
-# left as it is. GitHub may be the committer, as it is for a squash merge.
+# A commit's author and committer are checked when it, or a parent of it, holds this script:
+# history from before it is left as it is. Its message is also checked when HEAD holds the script,
+# since a squash merge carries it to main. GitHub may be the committer, as it is for a squash merge.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -34,19 +35,20 @@ message_problems() { # IDENTITY, with the message on standard input
   if grep -qiE '^claude-session:|claude\.ai/code/(session_|project/)' <<< "$message"; then
     echo "links an agent session"
   fi
-  if grep -qiE '^[^[:alnum:]]*(generated (with|by) \[?claude|requested by)' <<< "$message"; then
+  if grep -qiE '^[^[:alnum:]]*(generated (with|by) \[?claude|requested by(:| \*\*))' <<< "$message"; then
     echo "carries an attribution line"
   fi
 }
 
 case "${1:-}" in
   --setup)
+    # First, so that a fetch that fails leaves a hook that refuses rather than no hook.
+    git config core.hooksPath .githooks
     if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --unshallow; fi
     identity="$(identity_of HEAD)"
     email="${identity##*<}"
     git config user.name "${identity% <*}"
     git config user.email "${email%>}"
-    git config core.hooksPath .githooks
     # A cloud session signs with the agent's own key, which doesn't vouch for this identity.
     if [ "${CLAUDE_CODE_REMOTE:-}" = true ]; then git config commit.gpgsign false; fi
     exit 0
@@ -91,15 +93,21 @@ held() { # COMMIT
   return 1
 }
 
+carried=false
+if git cat-file -e "$head:$script" 2>/dev/null; then carried=true; fi
+
 failed=0
 for commit in $commits; do
-  held "$commit" || continue
+  identified=false
+  if held "$commit"; then identified=true; elif [ "$carried" = false ]; then continue; fi
   author="$(git log -1 --format='%an <%ae>' "$commit")"
   committer="$(git log -1 --format='%cn <%ce>' "$commit")"
   found="$(
-    if [ "$author" != "$identity" ]; then echo "has the author $author"; fi
-    if [ "$committer" != "$identity" ] && [ "$committer" != "$github" ]; then
-      echo "has the committer $committer"
+    if [ "$identified" = true ]; then
+      if [ "$author" != "$identity" ]; then echo "has the author $author"; fi
+      if [ "$committer" != "$identity" ] && [ "$committer" != "$github" ]; then
+        echo "has the committer $committer"
+      fi
     fi
     git log -1 --format=%B "$commit" | message_problems "$identity"
   )"
@@ -112,6 +120,7 @@ done
 
 if [ "$failed" -ne 0 ]; then
   echo "Commits here are made as $identity, with no co-author or session lines." >&2
+  echo "Never force-push: make the commits again on a new branch and open the pull request from it." >&2
   exit 1
 fi
 echo "Every commit checked in $base..$head is made as $identity."
