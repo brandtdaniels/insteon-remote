@@ -3,7 +3,7 @@
 #
 #   scripts/check-repo.sh [BASE]
 #
-# With BASE, such as origin/main, it also reads the messages of the commits since BASE.
+# With BASE, such as origin/main, it also checks the commits since BASE, up to COMMITS_HEAD or HEAD.
 # The backquotes below are Markdown's, not a command's.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -120,13 +120,12 @@ if git grep -nE '^[^#]*uses:' -- '.github/workflows/*.yml' '.github/workflows/*.
 fi
 
 if [ $# -gt 0 ]; then
+  head="${COMMITS_HEAD:-HEAD}"
+  scripts/check-commits.sh "$1" "$head" || problem "The commits above are refused by scripts/check-commits.sh."
   # Assigned first, so a BASE git can't find stops the script.
-  commits="$(git rev-list --no-merges "$1..HEAD")"
+  commits="$(git rev-list --no-merges "$1..$head")"
   for commit in $commits; do
     message="$(git log -1 --format=%B "$commit")"
-    if grep -qiE '^co-authored-by:.*(claude|anthropic)|^claude-session:|generated (with|by) \[?claude code|^requested by|claude\.ai/code/' <<< "$message"; then
-      problem "Commit ${commit:0:12} carries an attribution line."
-    fi
     if grep -qF -e "$em" -e "$en" <<< "$message"; then
       problem "The message of commit ${commit:0:12} has an em dash or en dash."
     fi
