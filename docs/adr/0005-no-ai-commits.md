@@ -11,7 +11,7 @@ Agent sessions come with a commit identity of their own and add co-author and se
 ## Consequences
 
 - An AI tool is known by its address, its bot account or its name. A new tool is added to the script.
-- Commits dated before the script reached the base are left as they are.
+- Commits dated before the script reached the base are left as they are, so that open branches can merge. A commit backdated on purpose passes: the check stops habits and defaults, not someone set on getting round it.
 - A commit made in a cloud session is unsigned: the session's key belongs to the agent.
 - A session that works in several repositories at once may not run the session hook. The check in CI still refuses its commits.
 

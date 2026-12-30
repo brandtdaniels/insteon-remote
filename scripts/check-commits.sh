@@ -25,15 +25,16 @@ is_ai() { # "Name <email>"
 }
 
 message_problems() { # with the message on standard input
-  local message line
+  local message line author
   message="$(cat)"
   while IFS= read -r line; do
-    if is_ai "${line#*:[[:space:]]}"; then echo "credits an AI co-author: $line"; fi
+    author="${line#*:}"
+    if is_ai "${author#"${author%%[![:space:]]*}"}"; then echo "credits an AI co-author: $line"; fi
   done < <(grep -iE '^co-authored-by:' <<< "$message" || true)
   if grep -qiE '^claude-session:|claude\.ai/code/(session_|project/)|chatgpt\.com/codex/' <<< "$message"; then
     echo "links an AI session"
   fi
-  if grep -qiE "^[^[:alnum:]]*(generated (with|by) \\[?($tools)|requested by \\*\\*)" <<< "$message"; then
+  if grep -qiE "^[^[:alnum:]]*(generated (with|by) \\[?($tools)([^a-z'-]|\$)|requested by \\*\\*)" <<< "$message"; then
     echo "carries an AI attribution line"
   fi
 }
