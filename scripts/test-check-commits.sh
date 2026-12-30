@@ -84,5 +84,11 @@ git -C "$repo" rm -q --cached scripts/check-commits.sh
 "${agent[@]}" git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "Remove the check"
 if check "$base" > /dev/null 2>&1; then echo "not refused: removing the script" >&2; failed=1; fi
 
+# Nor from a commit made while it is gone, before another puts it back.
+"${agent[@]}" git -C "$repo" -c core.hooksPath=/dev/null commit -q --allow-empty -m "Work without it"
+git -C "$repo" add scripts/check-commits.sh
+"${owner[@]}" git -C "$repo" commit -q -m "Put the check back"
+if check "$base" > /dev/null 2>&1; then echo "not refused: a commit made without the script" >&2; failed=1; fi
+
 [ "$failed" -eq 0 ] && echo "The commit check refuses what it should."
 exit "$failed"

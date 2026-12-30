@@ -6,7 +6,7 @@
 #   scripts/check-commits.sh --commit-msg FILE  the commit being made, as .githooks/commit-msg does
 #   scripts/check-commits.sh --setup            set this clone's identity and hooks
 #
-# A commit's author and committer are checked when it, or a parent of it, holds this script:
+# A commit's author and committer are checked when this script is anywhere in its history:
 # history from before it is left as it is. Its message is also checked when HEAD holds the script,
 # since a squash merge carries it to main. GitHub may be the committer, as it is for a squash merge.
 set -euo pipefail
@@ -85,12 +85,9 @@ identity="$(identity_of "$base")"
 # Assigned first, so a BASE git can't find stops the script.
 commits="$(git rev-list "$base..$head")"
 
+# Whether the script is anywhere in the commit's history, so that taking it out lifts nothing.
 held() { # COMMIT
-  local commit
-  for commit in "$1" $(git rev-parse "$1^@"); do
-    if git cat-file -e "$commit:$script" 2>/dev/null; then return 0; fi
-  done
-  return 1
+  [ -n "$(git rev-list -1 --full-history "$1" -- "$script")" ]
 }
 
 carried=false
