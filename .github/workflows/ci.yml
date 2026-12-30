@@ -26,8 +26,11 @@ jobs:
           fetch-depth: 0
       - name: Run the repository checks
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: scripts/check-repo.sh ${BASE_REF:+"origin/$BASE_REF"}
+          BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || github.event.before }}
+          COMMITS_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/check-repo.sh "$BASE"
+      - name: Test the commit check
+        run: scripts/test-check-commits.sh
       - name: Check that the repository checks refuse what they should
         run: scripts/test-check-repo.sh
       - name: Check the shell scripts

@@ -61,7 +61,9 @@ know and depend on. `scripts/test-check-repo.sh` shows that the last one refuses
 
 ## Pull requests
 
-- One logical change per commit, authored by the person who owns the work.
+- One logical change per commit. `scripts/check-commits.sh` refuses one that an AI tool authored or
+  is credited in. In a clone that hasn't had it, run `scripts/check-commits.sh --setup`. Where a
+  tool or a hook asks for an agent's identity, the check wins.
 - Open a draft from `.github/pull_request_template.md`. The Why job holds its shape.
 - Review the diff before marking it ready, and check each finding against the head commit.
 - Never force-push a branch under review; add a commit. Pull requests are squashed into main.
