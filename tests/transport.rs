@@ -5,7 +5,7 @@
 use insteon_transport_iroh::{ALPN, forward, forward::Limits, keyfile, ticket};
 use iroh::{
     Endpoint, RelayMode,
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    endpoint::{ConnectOptions, Connection, QuicTransportConfig, RecvStream, SendStream, presets},
     test_utils::run_relay_server,
 };
 use iroh_relay::tls::CaTlsConfig;
@@ -488,4 +488,53 @@ async fn a_client_that_must_show_its_address_first_is_still_served() {
     })
     .await
     .unwrap();
+}
+
+/// Answers every request with more than a small window takes.
+async fn wordy_service() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut request = [0; 4];
+                tcp.read_exact(&mut request).await.unwrap();
+                let size = if &request == b"ping" { 4 } else { 64 * 1024 };
+                let _ = tcp.write_all(&request.repeat(size / 4)).await;
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_client_that_never_reads_its_answer_gives_its_place_up() {
+    let service = wordy_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        streams: 1,
+        stalled: Duration::ZERO,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let narrow = QuicTransportConfig::builder()
+            .stream_receive_window(16u32.into())
+            .build();
+        let options = ConnectOptions::new().with_transport_config(narrow);
+        let stuck = p
+            .client
+            .connect_with_opts(p.home.addr(), ALPN, options)
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, _recv) = stuck.open_bi().await.unwrap();
+        send.write_all(b"more").await.unwrap();
+        let other = connect(&p).await.unwrap();
+        while ask(&other, b"ping").await != b"ping" {}
+    })
+    .await
+    .expect("the place is given up");
 }

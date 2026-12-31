@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     sync::{Mutex, Semaphore},
 };
@@ -22,20 +22,31 @@ use tokio::{
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
 /// TCP finishes the QUIC send stream.
 pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
-    copy(send, recv, tcp, false).await;
+    copy(send, recv, tcp, None).await;
 }
 
-/// [`splice`], and with `ends_with_tcp` the stream is over once the TCP side has sent its last
-/// byte, whether or not the other end of the stream has finished.
-async fn copy(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream, ends_with_tcp: bool) {
+/// [`splice`], and with `stalled` as the home side runs it. There the stream is over once the
+/// service has sent its last byte, whether or not the client has finished. It is reset when the
+/// client takes nothing for `stalled`. After the last byte this waits up to `stalled` for the
+/// client to have it, so the connection isn't closed for another while the answer is on the way.
+async fn copy(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    tcp: TcpStream,
+    stalled: Option<Duration>,
+) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     let inbound = async {
         let _ = tokio::io::copy(&mut recv, &mut tcp_write).await;
         let _ = tcp_write.shutdown().await;
     };
     let outbound = async {
-        match tokio::io::copy(&mut tcp_read, &mut send).await {
-            Ok(_) => {
+        let sent = match stalled {
+            None => tokio::io::copy(&mut tcp_read, &mut send).await.map(drop),
+            Some(limit) => copy_unless_stalled(&mut tcp_read, &mut send, limit).await,
+        };
+        match sent {
+            Ok(()) => {
                 let _ = send.finish();
             }
             Err(_) => {
@@ -43,13 +54,41 @@ async fn copy(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream, ends_w
             }
         }
     };
-    tokio::pin!(inbound, outbound);
-    tokio::select! {
-        () = &mut inbound => outbound.await,
-        () = &mut outbound => {
-            if !ends_with_tcp {
-                inbound.await;
+    {
+        tokio::pin!(inbound, outbound);
+        tokio::select! {
+            () = &mut inbound => outbound.await,
+            () = &mut outbound => {
+                if stalled.is_none() {
+                    inbound.await;
+                }
             }
+        }
+    }
+    if let Some(limit) = stalled {
+        // Ends once every byte is acknowledged, or the client has stopped or lost the stream. A
+        // slow client that takes longer than `limit` is left to finish on its own.
+        let _ = tokio::time::timeout(limit, send.stopped()).await;
+    }
+}
+
+/// Copies until `from` ends. Fails when `to` takes nothing for `limit`, however long `from` is
+/// quiet.
+async fn copy_unless_stalled(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut SendStream,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let mut buffer = vec![0; 8 * 1024];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let mut rest = &buffer[..read];
+        while !rest.is_empty() {
+            let written = tokio::time::timeout(limit, to.write(rest)).await??;
+            rest = &rest[written..];
         }
     }
 }
@@ -74,6 +113,8 @@ pub struct Limits {
     pub streams_per_connection: u32,
     /// Streams of all connections at once, each one a connection to the service. Another is reset.
     pub streams: usize,
+    /// How long the client may take none of an answer before its stream is reset.
+    pub stalled: Duration,
 }
 
 impl Default for Limits {
@@ -86,6 +127,7 @@ impl Default for Limits {
             streams_per_connection: 16,
             // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
             streams: 24,
+            stalled: Duration::from_secs(30),
         }
     }
 }
@@ -141,18 +183,18 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
                 return;
             };
             while let Ok((mut send, recv)) = connection.accept_bi().await {
-                // Closed for another: a stream that had already arrived goes no further.
-                let Some(busy) = peer.stream() else {
-                    break;
-                };
                 let Ok(permit) = streams.clone().try_acquire_owned() else {
                     let _ = send.reset(3u32.into());
                     continue;
                 };
+                // Closed for another: a stream that had already arrived goes no further.
+                let Some(busy) = peer.stream() else {
+                    break;
+                };
                 tokio::spawn(async move {
                     let _held = (permit, busy);
                     match TcpStream::connect(service).await {
-                        Ok(tcp) => copy(send, recv, tcp, true).await,
+                        Ok(tcp) => copy(send, recv, tcp, Some(limits.stalled)).await,
                         Err(_) => {
                             let _ = send.reset(2u32.into());
                         }

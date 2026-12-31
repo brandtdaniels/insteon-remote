@@ -79,6 +79,7 @@ from a stranger. It bounds what either one can use of the home computer:
 | Streams open on all connections | 24 | The stream is reset, and nothing of it reaches the service. |
 | One-way streams | 0 | None opens. |
 | Bytes of one connection not yet taken | 4 MiB | The sender waits. |
+| A client taking none of an answer | 30 seconds | The stream is reset. |
 
 Each stream is one connection to the service, which takes 32 at once, so 8 stay free for the LAN.
 A stranger who has the ticket can still hold the limits full and keep the owner from connecting over
