@@ -634,12 +634,14 @@ async fn an_early_answer_reaches_a_dial_client_that_is_still_sending() {
 
 #[tokio::test]
 async fn a_dial_client_sees_a_reset_stream_as_broken_not_as_an_answer_that_ended() {
+    let (service, _taken) = watched_service().await;
     let p = pair().await;
-    let gone = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
+    // With no places the home side resets every stream.
+    let limits = Limits {
+        streams: 0,
+        ..Limits::default()
     };
-    tokio::spawn(forward::serve(p.home.clone(), gone, Limits::default()));
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
     let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
     tokio::time::timeout(CEILING, async {
         let mut tcp = TcpStream::connect(local).await.unwrap();
