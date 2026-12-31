@@ -83,7 +83,11 @@ async fn serve(service: SocketAddr, key: PathBuf, relays: Vec<RelayUrl>) -> Resu
             .context("registering the iroh route")?;
         eprintln!("registered the iroh route");
     }
-    let forwarding = tokio::spawn(forward::serve(endpoint.clone(), service));
+    let forwarding = tokio::spawn(forward::serve(
+        endpoint.clone(),
+        service,
+        forward::Limits::default(),
+    ));
     let mut check = tokio::time::interval(Duration::from_secs(60));
     loop {
         tokio::select! {

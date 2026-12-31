@@ -65,6 +65,27 @@ The second run also goes through the Rust transport and n0's public relay, with 
 `serve` reads `INSTEON_PLUGIN_TOKEN` and `--key FILE` (created with mode 0600; a readable key file
 is refused). Without a token it prints the ticket and serves only.
 
+## Limits
+
+The ticket is not a secret, and authentication is the service's own, so `serve` can't tell its owner
+from a stranger. It bounds what either one can use of the home computer:
+
+| Limit | Value | Past it |
+| --- | --- | --- |
+| iroh connections | 16 | The connection idle for longest is closed for the new one. With none idle, the new one is closed. |
+| Handshakes at once | 16 | Another is refused. From 8 under way, a sender first proves that it receives at its address. |
+| Time for a handshake | 10 seconds | The connection is dropped. |
+| Streams open on one connection | 32 | The next stream waits. `InsteonIrohTunnel` gives up on it after half a second. |
+| Streams open on all connections | 24 | The stream is reset, and nothing of it reaches the service. |
+| One-way streams | 0 | None opens. |
+| Bytes of one connection not yet taken | 4 MiB | The sender waits. |
+| A client making no room for more of an answer | 30 seconds | The stream is reset. A client that reads a large answer at less than about 5 KB/s is one. |
+
+Each stream is one connection to the service, which takes 32 at once, so 8 stay free for the LAN.
+A stranger who has the ticket can still hold the limits full and keep the owner from connecting over
+iroh. A stream is over when the service ends its answer, so a request that stops partway lasts only
+until the service's own idle timeout closes it.
+
 ## Run it under a supervisor
 
 `deploy/` has a launchd plist and a systemd user unit for `serve`, so it restarts after a crash and

@@ -4,53 +4,224 @@ use crate::ALPN;
 use anyhow::Result;
 use iroh::{
     Endpoint, EndpointAddr,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream},
 };
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Mutex,
+    sync::{Mutex, Semaphore},
 };
 
 /// Copies one stream pair and one TCP connection into each other until both directions end.
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
-/// TCP finishes the QUIC send stream.
-pub async fn splice(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream) {
+/// TCP finishes the QUIC send stream. A QUIC stream that breaks resets the TCP connection.
+pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
+    copy(send, recv, tcp, None).await;
+}
+
+/// [`splice`], and with `stalled` as the home side runs it. There the stream is over once the
+/// service has sent its last byte, whether or not the client has finished. It is reset when the
+/// client takes nothing for `stalled`. After the last byte this waits for the client to have it,
+/// so the connection isn't closed for another while the answer is on the way.
+async fn copy(
+    mut send: SendStream,
+    mut recv: RecvStream,
+    tcp: TcpStream,
+    stalled: Option<Duration>,
+) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    // Whether the other end's bytes came to their end.
     let inbound = async {
-        let _ = tokio::io::copy(&mut recv, &mut tcp_write).await;
-        let _ = tcp_write.shutdown().await;
+        let whole = tokio::io::copy(&mut recv, &mut tcp_write).await.is_ok();
+        // The client side leaves a broken answer unended, so it can't pass for a whole one.
+        if whole || stalled.is_some() {
+            let _ = tcp_write.shutdown().await;
+        }
+        whole || stalled.is_some()
     };
     let outbound = async {
-        match tokio::io::copy(&mut tcp_read, &mut send).await {
-            Ok(_) => {
+        let sent = match stalled {
+            None => tokio::io::copy(&mut tcp_read, &mut send).await.map(drop),
+            Some(limit) => {
+                // Also ends when the client gives the stream up while the service is quiet.
+                let given_up = send.stopped();
+                tokio::select! {
+                    sent = copy_unless_stalled(&mut tcp_read, &mut send, limit) => sent,
+                    _ = given_up => Err(std::io::ErrorKind::ConnectionReset.into()),
+                }
+            }
+        };
+        match sent {
+            Ok(()) => {
                 let _ = send.finish();
+                if stalled.is_some() {
+                    // Ends once every byte is acknowledged, or the client has stopped or lost
+                    // the stream. Until then the connection isn't idle, however slow it is.
+                    let _ = send.stopped().await;
+                }
             }
             Err(_) => {
                 let _ = send.reset(1u32.into());
+                // The home side may have answered and stopped reading. Closing a connection
+                // with bytes unread would throw that answer away, so take the rest of them.
+                if stalled.is_none() {
+                    let _ = tokio::io::copy(&mut tcp_read, &mut tokio::io::sink()).await;
+                }
             }
         }
     };
-    tokio::join!(inbound, outbound);
+    let whole = {
+        tokio::pin!(inbound, outbound);
+        tokio::select! {
+            whole = &mut inbound => {
+                if whole {
+                    outbound.await;
+                }
+                whole
+            }
+            () = &mut outbound => stalled.is_some() || inbound.await,
+        }
+    };
+    if !whole {
+        // Dropping the stream would end it in good order, as if the request were whole.
+        let _ = send.reset(1u32.into());
+        // Closes with a reset: `forget` keeps the half from ending the stream in good order.
+        let _ = tcp_write.as_ref().set_zero_linger();
+        tcp_write.forget();
+    }
+}
+
+/// Copies until `from` ends. Fails when `to` takes nothing for `limit`, however long `from` is
+/// quiet.
+async fn copy_unless_stalled(
+    from: &mut (impl AsyncRead + Unpin),
+    to: &mut SendStream,
+    limit: Duration,
+) -> std::io::Result<()> {
+    let mut buffer = vec![0; 8 * 1024];
+    loop {
+        let read = from.read(&mut buffer).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        let mut rest = &buffer[..read];
+        while !rest.is_empty() {
+            let written = tokio::time::timeout(limit, to.write(rest)).await??;
+            rest = &rest[written..];
+        }
+    }
+}
+
+/// Bytes one connection may have sent that the home side hasn't taken yet.
+const RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
+
+/// What the home side takes from clients. It can't tell its owner from a stranger, because
+/// authentication is the service's, so these bound what either one can use of the home computer.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// iroh connections at once, past their handshake.
+    pub connections: usize,
+    /// Handshakes at once. Another is refused.
+    pub handshakes: usize,
+    /// Handshakes under way from which a new one must first show that it receives at the
+    /// address it sends from.
+    pub retry_after: usize,
+    /// How long a handshake may take.
+    pub handshake: Duration,
+    /// Streams one connection may have open at once. A client's next stream waits.
+    pub streams_per_connection: u32,
+    /// Streams of all connections at once, each one a connection to the service. Another is reset.
+    pub streams: usize,
+    /// How long the client may take none of an answer before its stream is reset.
+    pub stalled: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connections: 16,
+            handshakes: 16,
+            retry_after: 8,
+            handshake: Duration::from_secs(10),
+            // QUIC gives a client its next streams an eighth of this at a time, so it has to
+            // be well over `streams`, or long-lived ones could use up what a client holds.
+            streams_per_connection: 32,
+            // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
+            streams: 24,
+            stalled: Duration::from_secs(30),
+        }
+    }
 }
 
 /// The home side: accepts connections and turns each stream into a TCP connection to
-/// `service`. A stream whose TCP connection can't be made is reset, and the next is served.
-/// Returns when the endpoint closes.
-pub async fn serve(endpoint: Endpoint, service: SocketAddr) {
+/// `service`, within `limits`. A stream whose TCP connection can't be made is reset, and the
+/// next is served. A stream is over when the service ends its answer, so a client that never
+/// finishes its request doesn't keep a place. Returns when the endpoint closes.
+pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
+    let peers = Arc::new(Peers::default());
+    let streams = Arc::new(Semaphore::new(limits.streams));
+    let handshakes = Arc::new(Semaphore::new(limits.handshakes));
+    // The stream limits are part of the handshake: a client keeps any credit it was given there.
+    // Nothing here reads a one-way stream, and the window bounds what a connection can have waiting.
+    let transport = QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(limits.streams_per_connection.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .receive_window(RECEIVE_WINDOW.into())
+        .build();
+    let config = Arc::new(
+        endpoint
+            .create_server_config_builder(vec![ALPN.to_vec()])
+            .set_transport_config(transport)
+            .build(),
+    );
     while let Some(incoming) = endpoint.accept().await {
+        // Under load, a sender proves its address before it takes a place, so packets with a
+        // made-up source can't take them all.
+        let under_way = limits.handshakes - handshakes.available_permits();
+        if under_way >= limits.retry_after && !incoming.remote_addr_validated() {
+            let _ = incoming.retry();
+            continue;
+        }
+        let Ok(handshaking) = handshakes.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let Ok(accepting) = incoming.accept_with(config.clone()) else {
+            continue;
+        };
+        let (peers, streams) = (peers.clone(), streams.clone());
         tokio::spawn(async move {
-            let Ok(connection) = incoming.await else {
+            let done = tokio::time::timeout(limits.handshake, accepting).await;
+            drop(handshaking);
+            let Ok(Ok(connection)) = done else {
                 return;
             };
             if connection.alpn() != ALPN {
                 return;
             }
+            let Some(peer) = Peers::admit(&peers, limits.connections, connection.clone()) else {
+                connection.close(1u32.into(), b"connection limit");
+                return;
+            };
             while let Ok((mut send, recv)) = connection.accept_bi().await {
+                let Ok(permit) = streams.clone().try_acquire_owned() else {
+                    let _ = send.reset(3u32.into());
+                    continue;
+                };
+                // Closed for another: a stream that had already arrived goes no further.
+                let Some(busy) = peer.stream() else {
+                    break;
+                };
                 tokio::spawn(async move {
+                    let _held = (permit, busy);
                     match TcpStream::connect(service).await {
-                        Ok(tcp) => splice(send, recv, tcp).await,
+                        Ok(tcp) => copy(send, recv, tcp, Some(limits.stalled)).await,
                         Err(_) => {
                             let _ = send.reset(2u32.into());
                         }
@@ -58,6 +229,101 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr) {
                 });
             }
         });
+    }
+}
+
+/// The connections the home side holds, so a new one can be counted against the limit.
+#[derive(Default)]
+struct Peers(std::sync::Mutex<Table>);
+
+#[derive(Default)]
+struct Table {
+    /// Counts up, to name each connection and to order the idle ones.
+    count: u64,
+    peers: HashMap<u64, Peer>,
+}
+
+struct Peer {
+    connection: Connection,
+    streams: usize,
+    idle_since: u64,
+}
+
+impl Peers {
+    /// A place for `connection`. When all are taken, the connection that has had no stream for
+    /// longest is closed to make one: its client connects again when it next needs to. `None`
+    /// when each is busy.
+    fn admit(peers: &Arc<Self>, limit: usize, connection: Connection) -> Option<Place> {
+        let mut table = peers.table();
+        if table.peers.len() >= limit {
+            let idle = table
+                .peers
+                .iter()
+                .filter(|(_, peer)| peer.streams == 0)
+                .min_by_key(|(_, peer)| peer.idle_since)
+                .map(|(id, _)| *id)?;
+            if let Some(peer) = table.peers.remove(&idle) {
+                peer.connection.close(1u32.into(), b"connection limit");
+            }
+        }
+        table.count += 1;
+        let id = table.count;
+        let peer = Peer {
+            connection,
+            streams: 0,
+            idle_since: id,
+        };
+        table.peers.insert(id, peer);
+        Some(Place {
+            peers: peers.clone(),
+            id,
+        })
+    }
+
+    fn table(&self) -> std::sync::MutexGuard<'_, Table> {
+        // Nothing panics while it holds the lock, and the table stays usable if something does.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One connection's place among [`Peers`], given up when dropped.
+struct Place {
+    peers: Arc<Peers>,
+    id: u64,
+}
+
+impl Place {
+    /// Counts a stream, which keeps the connection from being closed for another until the
+    /// returned guard is dropped. `None` when the connection has lost its place.
+    fn stream(&self) -> Option<Busy> {
+        self.peers.table().peers.get_mut(&self.id)?.streams += 1;
+        Some(Busy {
+            peers: self.peers.clone(),
+            id: self.id,
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.peers.table().peers.remove(&self.id);
+    }
+}
+
+struct Busy {
+    peers: Arc<Peers>,
+    id: u64,
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let mut table = self.peers.table();
+        table.count += 1;
+        let now = table.count;
+        if let Some(peer) = table.peers.get_mut(&self.id) {
+            peer.streams -= 1;
+            peer.idle_since = now;
+        }
     }
 }
 

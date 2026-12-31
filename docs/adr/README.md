@@ -9,3 +9,4 @@ Decisions that span the library and server are in [swift-insteon](https://github
 - [The iroh code lives apart from swift-insteon](0003-separate-repository.md)
 - [A phone is tested from a web page, with no app to install](0004-safari-page-for-phones.md)
 - [No AI tool authors a commit](0005-no-ai-commits.md)
+- [The transport limits what a client can hold, without knowing who it is](0006-limits-before-authentication.md)
