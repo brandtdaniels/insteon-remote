@@ -320,9 +320,10 @@ async fn at_the_connection_limit_a_busy_connection_keeps_its_place() {
         let first = connect(&p).await.unwrap();
         let held = hold(&first).await;
         taken.recv().await.unwrap();
-        if let Some(second) = connect(&p).await {
-            assert!(ask(&second, b"ping").await.is_empty(), "it isn't served");
-        }
+        assert!(
+            connect(&p).await.is_none(),
+            "a client learns at once, so it can try another route"
+        );
         assert_eq!(answer(held).await, b"held");
     })
     .await
@@ -633,18 +634,116 @@ async fn an_early_answer_reaches_a_dial_client_that_is_still_sending() {
 
 #[tokio::test]
 async fn a_dial_client_sees_a_reset_stream_as_broken_not_as_an_answer_that_ended() {
+    let (service, _taken) = watched_service().await;
     let p = pair().await;
-    let gone = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap()
+    // With no places the home side resets every stream.
+    let limits = Limits {
+        streams: 0,
+        ..Limits::default()
     };
-    tokio::spawn(forward::serve(p.home.clone(), gone, Limits::default()));
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
     let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
     tokio::time::timeout(CEILING, async {
         let mut tcp = TcpStream::connect(local).await.unwrap();
         tcp.write_all(b"ping").await.unwrap();
         let mut response = Vec::new();
         assert!(tcp.read_to_end(&mut response).await.is_err());
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn one_connection_cannot_hold_every_place() {
+    let (service, mut taken) = watched_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        streams: 2,
+        held_per_connection: 1,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let greedy = connect(&p).await.unwrap();
+        let _held = hold(&greedy).await;
+        taken.recv().await.unwrap();
+        assert!(ask(&greedy, b"ping").await.is_empty(), "over its share");
+        let owner = connect(&p).await.unwrap();
+        assert_eq!(ask(&owner, b"ping").await, b"ping");
+    })
+    .await
+    .unwrap();
+}
+
+/// Takes one connection and says whether what it read came to an orderly end.
+async fn ending_service() -> (SocketAddr, mpsc::UnboundedReceiver<bool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (ended, endings) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.read_exact(&mut [0; 4]).await.unwrap();
+        let _ = ended.send(true);
+        let _ = ended.send(tcp.read_to_end(&mut Vec::new()).await.is_ok());
+    });
+    (addr, endings)
+}
+
+#[tokio::test]
+async fn a_request_that_breaks_partway_reaches_the_service_as_broken() {
+    let (service, mut endings) = ending_service().await;
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let (mut send, _recv) = hold(&connection).await;
+        endings.recv().await.unwrap();
+        send.reset(1u32.into()).unwrap();
+        assert!(!endings.recv().await.unwrap(), "it looked whole");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_request_whose_client_gives_up_the_answer_first_reaches_the_service_as_broken() {
+    let (service, mut endings) = ending_service().await;
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let (_send, mut recv) = hold(&connection).await;
+        endings.recv().await.unwrap();
+        recv.stop(1u32.into()).unwrap();
+        assert!(!endings.recv().await.unwrap(), "it looked whole");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_the_service_resets_does_not_reach_a_dial_client_as_whole() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.read_exact(&mut [0; 4]).await.unwrap();
+        tcp.peek(&mut [0; 1]).await.unwrap();
+        tcp.write_all(b"part of an ans").await.unwrap();
+        tcp.set_zero_linger().unwrap();
+    });
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
+    tokio::time::timeout(CEILING, async {
+        let tcp = TcpStream::connect(local).await.unwrap();
+        let (mut read, mut write) = tcp.into_split();
+        let upload = tokio::spawn(async move {
+            let _ = write.write_all(&vec![b'x'; 16 * 1024 * 1024]).await;
+            write
+        });
+        assert!(read.read_to_end(&mut Vec::new()).await.is_err());
+        upload.await.unwrap();
     })
     .await
     .unwrap();

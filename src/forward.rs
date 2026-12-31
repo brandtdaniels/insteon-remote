@@ -9,7 +9,10 @@ use iroh::{
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, PoisonError},
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -36,15 +39,36 @@ async fn copy(
     stalled: Option<Duration>,
 ) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
-    // Whether the other end's bytes came to their end.
+    // Set when a write to the TCP side finds it reset. That takes the error with it, and a read
+    // then comes to an end like any other.
+    let reset = AtomicBool::new(false);
+    // Set once the whole answer is queued for the client.
+    let finished = AtomicBool::new(false);
+    // Whether the stream held up: false once its bytes stop short of their end.
     let inbound = async {
-        let whole = tokio::io::copy(&mut recv, &mut tcp_write).await.is_ok();
-        // The client side leaves a broken answer unended, so it can't pass for a whole one.
-        if whole || stalled.is_some() {
-            let _ = tcp_write.shutdown().await;
+        let mut buffer = vec![0; 8 * 1024];
+        loop {
+            match recv.read(&mut buffer).await {
+                Ok(Some(read)) => {
+                    if let Err(e) = tcp_write.write_all(&buffer[..read]).await {
+                        if e.kind() == std::io::ErrorKind::ConnectionReset {
+                            reset.store(true, Ordering::Relaxed);
+                        }
+                        // The home side's service stopped taking the request. Its answer may
+                        // still be on the way. On the client side the local client is gone.
+                        return stalled.is_some();
+                    }
+                }
+                Ok(None) => {
+                    let _ = tcp_write.shutdown().await;
+                    return true;
+                }
+                // Left unended, so a part can't pass for a whole request or answer.
+                Err(_) => return false,
+            }
         }
-        whole || stalled.is_some()
     };
+    // Whether the TCP side's bytes came to their end and were handed on.
     let outbound = async {
         let sent = match stalled {
             None => tokio::io::copy(&mut tcp_read, &mut send).await.map(drop),
@@ -58,21 +82,24 @@ async fn copy(
             }
         };
         match sent {
-            Ok(()) => {
+            Ok(()) if !reset.load(Ordering::Relaxed) => {
                 let _ = send.finish();
+                finished.store(true, Ordering::Relaxed);
                 if stalled.is_some() {
                     // Ends once every byte is acknowledged, or the client has stopped or lost
                     // the stream. Until then the connection isn't idle, however slow it is.
                     let _ = send.stopped().await;
                 }
+                true
             }
-            Err(_) => {
+            _ => {
                 let _ = send.reset(1u32.into());
                 // The home side may have answered and stopped reading. Closing a connection
                 // with bytes unread would throw that answer away, so take the rest of them.
                 if stalled.is_none() {
                     let _ = tokio::io::copy(&mut tcp_read, &mut tokio::io::sink()).await;
                 }
+                false
             }
         }
     };
@@ -80,12 +107,19 @@ async fn copy(
         tokio::pin!(inbound, outbound);
         tokio::select! {
             whole = &mut inbound => {
-                if whole {
+                // A finished answer is still delivered when the request breaks after it: a
+                // reset now would throw away what is on the way.
+                if whole || (stalled.is_some() && finished.load(Ordering::Relaxed)) {
                     outbound.await;
                 }
                 whole
             }
-            () = &mut outbound => stalled.is_some() || inbound.await,
+            // The home side ends here. An answer it had to reset leaves a request that may
+            // be partway, which must not look whole to the service.
+            answered = &mut outbound => match stalled {
+                Some(_) => answered,
+                None => inbound.await,
+            },
         }
     };
     if !whole {
@@ -136,6 +170,9 @@ pub struct Limits {
     pub handshake: Duration,
     /// Streams one connection may have open at once. A client's next stream waits.
     pub streams_per_connection: u32,
+    /// Streams one connection may have carried at once, so one client can't take them all.
+    /// Another is reset.
+    pub held_per_connection: usize,
     /// Streams of all connections at once, each one a connection to the service. Another is reset.
     pub streams: usize,
     /// How long the client may take none of an answer before its stream is reset.
@@ -152,6 +189,7 @@ impl Default for Limits {
             // QUIC gives a client its next streams an eighth of this at a time, so it has to
             // be well over `streams`, or long-lived ones could use up what a client holds.
             streams_per_connection: 32,
+            held_per_connection: 16,
             // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
             streams: 24,
             stalled: Duration::from_secs(30),
@@ -181,6 +219,11 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
             .build(),
     );
     while let Some(incoming) = endpoint.accept().await {
+        // Refused before the handshake, so the client's connect fails and it can try another way.
+        if !peers.has_room(limits.connections) {
+            incoming.refuse();
+            continue;
+        }
         // Under load, a sender proves its address before it takes a place, so packets with a
         // made-up source can't take them all.
         let under_way = limits.handshakes - handshakes.available_permits();
@@ -209,7 +252,12 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
                 connection.close(1u32.into(), b"connection limit");
                 return;
             };
+            let share = Arc::new(Semaphore::new(limits.held_per_connection));
             while let Ok((mut send, recv)) = connection.accept_bi().await {
+                let Ok(own) = share.clone().try_acquire_owned() else {
+                    let _ = send.reset(3u32.into());
+                    continue;
+                };
                 let Ok(permit) = streams.clone().try_acquire_owned() else {
                     let _ = send.reset(3u32.into());
                     continue;
@@ -219,7 +267,7 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
                     break;
                 };
                 tokio::spawn(async move {
-                    let _held = (permit, busy);
+                    let _held = (own, permit, busy);
                     match TcpStream::connect(service).await {
                         Ok(tcp) => copy(send, recv, tcp, Some(limits.stalled)).await,
                         Err(_) => {
@@ -278,6 +326,12 @@ impl Peers {
             peers: peers.clone(),
             id,
         })
+    }
+
+    /// Whether a new connection could get a place now.
+    fn has_room(&self, limit: usize) -> bool {
+        let table = self.table();
+        table.peers.len() < limit || table.peers.values().any(|peer| peer.streams == 0)
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Table> {
