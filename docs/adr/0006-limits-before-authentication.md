@@ -6,7 +6,7 @@ The ticket is not a secret, and the service authenticates each request past the 
 
 ## Decision
 
-`serve` counts connections and streams and bounds the time of a handshake. It keeps no list of allowed clients, which would be a second pairing that every client would need and could lose. At the connection limit it closes the connection that has been idle for longest and doesn't refuse the new one, so idle strangers can't keep the owner out. The values are in the [README](../../README.md#limits).
+`serve` counts handshakes, connections and streams and bounds the time of a handshake. A stream is over when the service ends its answer. It keeps no list of allowed clients, which would be a second pairing that every client would need and could lose. At the connection limit it closes the connection that has been idle for longest and doesn't refuse the new one, so idle strangers can't keep the owner out. Only a connection past its handshake takes a place. The values are in the [README](../../README.md#limits).
 
 ## Consequences
 

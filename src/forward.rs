@@ -21,7 +21,13 @@ use tokio::{
 /// Copies one stream pair and one TCP connection into each other until both directions end.
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
 /// TCP finishes the QUIC send stream.
-pub async fn splice(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream) {
+pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
+    copy(send, recv, tcp, false).await;
+}
+
+/// [`splice`], and with `ends_with_tcp` the stream is over once the TCP side has sent its last
+/// byte, whether or not the other end of the stream has finished.
+async fn copy(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream, ends_with_tcp: bool) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     let inbound = async {
         let _ = tokio::io::copy(&mut recv, &mut tcp_write).await;
@@ -37,15 +43,31 @@ pub async fn splice(mut send: SendStream, mut recv: RecvStream, tcp: TcpStream) 
             }
         }
     };
-    tokio::join!(inbound, outbound);
+    tokio::pin!(inbound, outbound);
+    tokio::select! {
+        () = &mut inbound => outbound.await,
+        () = &mut outbound => {
+            if !ends_with_tcp {
+                inbound.await;
+            }
+        }
+    }
 }
+
+/// Bytes one connection may have sent that the home side hasn't taken yet.
+const RECEIVE_WINDOW: u32 = 4 * 1024 * 1024;
 
 /// What the home side takes from clients. It can't tell its owner from a stranger, because
 /// authentication is the service's, so these bound what either one can use of the home computer.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// iroh connections at once, the ones still in their handshake included.
+    /// iroh connections at once, past their handshake.
     pub connections: usize,
+    /// Handshakes at once. Another is refused.
+    pub handshakes: usize,
+    /// Handshakes under way from which a new one must first show that it receives at the
+    /// address it sends from.
+    pub retry_after: usize,
     /// How long a handshake may take.
     pub handshake: Duration,
     /// Streams one connection may have open at once. A client's next stream waits.
@@ -58,6 +80,8 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             connections: 16,
+            handshakes: 16,
+            retry_after: 8,
             handshake: Duration::from_secs(10),
             streams_per_connection: 16,
             // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
@@ -68,13 +92,18 @@ impl Default for Limits {
 
 /// The home side: accepts connections and turns each stream into a TCP connection to
 /// `service`, within `limits`. A stream whose TCP connection can't be made is reset, and the
-/// next is served. Returns when the endpoint closes.
+/// next is served. A stream is over when the service ends its answer, so a client that never
+/// finishes its request doesn't keep a place. Returns when the endpoint closes.
 pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
     let peers = Arc::new(Peers::default());
     let streams = Arc::new(Semaphore::new(limits.streams));
-    // The stream limit is part of the handshake: a client keeps any credit it was given there.
+    let handshakes = Arc::new(Semaphore::new(limits.handshakes));
+    // The stream limits are part of the handshake: a client keeps any credit it was given there.
+    // Nothing here reads a one-way stream, and the window bounds what a connection can have waiting.
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(limits.streams_per_connection.into())
+        .max_concurrent_uni_streams(0u32.into())
+        .receive_window(RECEIVE_WINDOW.into())
         .build();
     let config = Arc::new(
         endpoint
@@ -83,32 +112,47 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
             .build(),
     );
     while let Some(incoming) = endpoint.accept().await {
-        let Some(peer) = Peers::admit(&peers, limits.connections) else {
+        // Under load, a sender proves its address before it takes a place, so packets with a
+        // made-up source can't take them all.
+        let under_way = limits.handshakes - handshakes.available_permits();
+        if under_way >= limits.retry_after && !incoming.remote_addr_validated() {
+            let _ = incoming.retry();
+            continue;
+        }
+        let Ok(handshaking) = handshakes.clone().try_acquire_owned() else {
             incoming.refuse();
             continue;
         };
         let Ok(accepting) = incoming.accept_with(config.clone()) else {
             continue;
         };
-        let streams = streams.clone();
+        let (peers, streams) = (peers.clone(), streams.clone());
         tokio::spawn(async move {
-            let Ok(Ok(connection)) = tokio::time::timeout(limits.handshake, accepting).await else {
+            let done = tokio::time::timeout(limits.handshake, accepting).await;
+            drop(handshaking);
+            let Ok(Ok(connection)) = done else {
                 return;
             };
             if connection.alpn() != ALPN {
                 return;
             }
-            peer.connected(connection.clone());
+            let Some(peer) = Peers::admit(&peers, limits.connections, connection.clone()) else {
+                connection.close(1u32.into(), b"connection limit");
+                return;
+            };
             while let Ok((mut send, recv)) = connection.accept_bi().await {
+                // Closed for another: a stream that had already arrived goes no further.
+                let Some(busy) = peer.stream() else {
+                    break;
+                };
                 let Ok(permit) = streams.clone().try_acquire_owned() else {
                     let _ = send.reset(3u32.into());
                     continue;
                 };
-                let busy = peer.stream();
                 tokio::spawn(async move {
                     let _held = (permit, busy);
                     match TcpStream::connect(service).await {
-                        Ok(tcp) => splice(send, recv, tcp).await,
+                        Ok(tcp) => copy(send, recv, tcp, true).await,
                         Err(_) => {
                             let _ = send.reset(2u32.into());
                         }
@@ -131,33 +175,32 @@ struct Table {
 }
 
 struct Peer {
-    /// `None` until the handshake ends.
-    connection: Option<Connection>,
+    connection: Connection,
     streams: usize,
     idle_since: u64,
 }
 
 impl Peers {
-    /// A place for one more connection. When all are taken, the connection that has had no
-    /// stream for longest is closed to make one: its client connects again when it next needs
-    /// to. `None` when each is busy or still in its handshake.
-    fn admit(peers: &Arc<Self>, limit: usize) -> Option<Place> {
+    /// A place for `connection`. When all are taken, the connection that has had no stream for
+    /// longest is closed to make one: its client connects again when it next needs to. `None`
+    /// when each is busy.
+    fn admit(peers: &Arc<Self>, limit: usize, connection: Connection) -> Option<Place> {
         let mut table = peers.table();
         if table.peers.len() >= limit {
             let idle = table
                 .peers
                 .iter()
-                .filter(|(_, peer)| peer.connection.is_some() && peer.streams == 0)
+                .filter(|(_, peer)| peer.streams == 0)
                 .min_by_key(|(_, peer)| peer.idle_since)
                 .map(|(id, _)| *id)?;
-            if let Some(connection) = table.peers.remove(&idle).and_then(|peer| peer.connection) {
-                connection.close(1u32.into(), b"connection limit");
+            if let Some(peer) = table.peers.remove(&idle) {
+                peer.connection.close(1u32.into(), b"connection limit");
             }
         }
         table.count += 1;
         let id = table.count;
         let peer = Peer {
-            connection: None,
+            connection,
             streams: 0,
             idle_since: id,
         };
@@ -181,22 +224,14 @@ struct Place {
 }
 
 impl Place {
-    fn connected(&self, connection: Connection) {
-        if let Some(peer) = self.peers.table().peers.get_mut(&self.id) {
-            peer.connection = Some(connection);
-        }
-    }
-
     /// Counts a stream, which keeps the connection from being closed for another until the
-    /// returned guard is dropped.
-    fn stream(&self) -> Busy {
-        if let Some(peer) = self.peers.table().peers.get_mut(&self.id) {
-            peer.streams += 1;
-        }
-        Busy {
+    /// returned guard is dropped. `None` when the connection has lost its place.
+    fn stream(&self) -> Option<Busy> {
+        self.peers.table().peers.get_mut(&self.id)?.streams += 1;
+        Some(Busy {
             peers: self.peers.clone(),
             id: self.id,
-        }
+        })
     }
 }
 

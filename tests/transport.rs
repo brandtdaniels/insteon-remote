@@ -398,3 +398,94 @@ async fn a_handshake_over_its_time_is_dropped() {
     .await
     .expect("the connection ends");
 }
+
+/// Takes one connection, reads its first bytes and closes it, as a service does with a request
+/// that stops partway. Later connections are echoed.
+async fn closing_service() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut first, _) = listener.accept().await.unwrap();
+        first.read_exact(&mut [0; 4]).await.unwrap();
+        drop(first);
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            tcp.read_to_end(&mut request).await.unwrap();
+            tcp.write_all(&request).await.unwrap();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn a_stream_the_service_closes_gives_its_place_up_though_the_client_never_finishes() {
+    let service = closing_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        streams: 1,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let (_send, mut recv) = hold(&connection).await;
+        let _ = recv.read_to_end(1024).await;
+        while ask(&connection, b"ping").await != b"ping" {}
+    })
+    .await
+    .expect("the place is given up");
+}
+
+#[tokio::test]
+async fn a_connection_opens_no_one_way_streams() {
+    let (service, _taken) = watched_service().await;
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        assert_eq!(ask(&connection, b"ping").await, b"ping");
+        tokio::select! {
+            biased;
+            _ = connection.open_uni() => panic!("a one-way stream opened"),
+            () = std::future::ready(()) => {}
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_client_that_fails_its_handshake_takes_no_ones_place() {
+    let (service, _taken) = watched_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        connections: 1,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let first = served(&p).await;
+        assert!(p.client.connect(p.home.addr(), b"other/1").await.is_err());
+        assert_eq!(ask(&first, b"ping").await, b"ping");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_client_that_must_show_its_address_first_is_still_served() {
+    let (service, _taken) = watched_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        retry_after: 0,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.expect("it connects");
+        assert_eq!(ask(&connection, b"ping").await, b"ping");
+    })
+    .await
+    .unwrap();
+}
