@@ -20,15 +20,15 @@ use tokio::{
 
 /// Copies one stream pair and one TCP connection into each other until both directions end.
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
-/// TCP finishes the QUIC send stream.
+/// TCP finishes the QUIC send stream. A QUIC stream that breaks resets the TCP connection.
 pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
     copy(send, recv, tcp, None).await;
 }
 
 /// [`splice`], and with `stalled` as the home side runs it. There the stream is over once the
 /// service has sent its last byte, whether or not the client has finished. It is reset when the
-/// client takes nothing for `stalled`. After the last byte this waits up to `stalled` for the
-/// client to have it, so the connection isn't closed for another while the answer is on the way.
+/// client takes nothing for `stalled`. After the last byte this waits for the client to have it,
+/// so the connection isn't closed for another while the answer is on the way.
 async fn copy(
     mut send: SendStream,
     mut recv: RecvStream,
@@ -36,9 +36,14 @@ async fn copy(
     stalled: Option<Duration>,
 ) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    // Whether the other end's bytes came to their end.
     let inbound = async {
-        let _ = tokio::io::copy(&mut recv, &mut tcp_write).await;
-        let _ = tcp_write.shutdown().await;
+        let whole = tokio::io::copy(&mut recv, &mut tcp_write).await.is_ok();
+        // The client side leaves a broken answer unended, so it can't pass for a whole one.
+        if whole || stalled.is_some() {
+            let _ = tcp_write.shutdown().await;
+        }
+        whole || stalled.is_some()
     };
     let outbound = async {
         let sent = match stalled {
@@ -55,6 +60,11 @@ async fn copy(
         match sent {
             Ok(()) => {
                 let _ = send.finish();
+                if stalled.is_some() {
+                    // Ends once every byte is acknowledged, or the client has stopped or lost
+                    // the stream. Until then the connection isn't idle, however slow it is.
+                    let _ = send.stopped().await;
+                }
             }
             Err(_) => {
                 let _ = send.reset(1u32.into());
@@ -66,21 +76,24 @@ async fn copy(
             }
         }
     };
-    {
+    let whole = {
         tokio::pin!(inbound, outbound);
         tokio::select! {
-            () = &mut inbound => outbound.await,
-            () = &mut outbound => {
-                if stalled.is_none() {
-                    inbound.await;
+            whole = &mut inbound => {
+                if whole {
+                    outbound.await;
                 }
+                whole
             }
+            () = &mut outbound => stalled.is_some() || inbound.await,
         }
-    }
-    if let Some(limit) = stalled {
-        // Ends once every byte is acknowledged, or the client has stopped or lost the stream. A
-        // slow client that takes longer than `limit` is left to finish on its own.
-        let _ = tokio::time::timeout(limit, send.stopped()).await;
+    };
+    if !whole {
+        // Dropping the stream would end it in good order, as if the request were whole.
+        let _ = send.reset(1u32.into());
+        // Closes with a reset: `forget` keeps the half from ending the stream in good order.
+        let _ = tcp_write.as_ref().set_zero_linger();
+        tcp_write.forget();
     }
 }
 

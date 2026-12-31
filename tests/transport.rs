@@ -626,3 +626,22 @@ async fn an_early_answer_reaches_a_dial_client_that_is_still_sending() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_dial_client_sees_a_reset_stream_as_broken_not_as_an_answer_that_ended() {
+    let p = pair().await;
+    let gone = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), gone, Limits::default()));
+    let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
+    tokio::time::timeout(CEILING, async {
+        let mut tcp = TcpStream::connect(local).await.unwrap();
+        tcp.write_all(b"ping").await.unwrap();
+        let mut response = Vec::new();
+        assert!(tcp.read_to_end(&mut response).await.is_err());
+    })
+    .await
+    .unwrap();
+}
