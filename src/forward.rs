@@ -57,6 +57,7 @@ async fn copy(
             }
         }
     };
+    // Whether the TCP side's bytes came to their end and were handed on.
     let outbound = async {
         let sent = match stalled {
             None => tokio::io::copy(&mut tcp_read, &mut send).await.map(drop),
@@ -77,6 +78,7 @@ async fn copy(
                     // the stream. Until then the connection isn't idle, however slow it is.
                     let _ = send.stopped().await;
                 }
+                true
             }
             Err(_) => {
                 let _ = send.reset(1u32.into());
@@ -85,6 +87,7 @@ async fn copy(
                 if stalled.is_none() {
                     let _ = tokio::io::copy(&mut tcp_read, &mut tokio::io::sink()).await;
                 }
+                false
             }
         }
     };
@@ -97,7 +100,12 @@ async fn copy(
                 }
                 whole
             }
-            () = &mut outbound => stalled.is_some() || inbound.await,
+            // The home side ends here. An answer it had to reset leaves a request that may
+            // be partway, which must not look whole to the service.
+            answered = &mut outbound => match stalled {
+                Some(_) => answered,
+                None => inbound.await,
+            },
         }
     };
     if !whole {

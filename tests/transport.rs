@@ -702,3 +702,19 @@ async fn a_request_that_breaks_partway_reaches_the_service_as_broken() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn a_request_whose_client_gives_up_the_answer_first_reaches_the_service_as_broken() {
+    let (service, mut endings) = ending_service().await;
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let (_send, mut recv) = hold(&connection).await;
+        endings.recv().await.unwrap();
+        recv.stop(1u32.into()).unwrap();
+        assert!(!endings.recv().await.unwrap(), "it looked whole");
+    })
+    .await
+    .unwrap();
+}

@@ -72,7 +72,7 @@ from a stranger. It bounds what either one can use of the home computer:
 
 | Limit | Value | Past it |
 | --- | --- | --- |
-| iroh connections | 16 | The connection idle for longest is closed for the new one. With none idle, the new one is refused. |
+| iroh connections | 16 | The connection idle for longest is closed for the new one. With none idle, the new one is refused, or closed if the last place went during its handshake. |
 | Handshakes at once | 16 | Another is refused. From 8 under way, a sender first proves that it receives at its address. |
 | Time for a handshake | 10 seconds | The connection is dropped. |
 | Streams open on one connection | 32 | The next stream waits. `InsteonIrohTunnel` gives up on it after half a second. |
