@@ -21,6 +21,8 @@ use tokio::{
 /// Copies one stream pair and one TCP connection into each other until both directions end.
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
 /// TCP finishes the QUIC send stream. A QUIC stream that breaks resets the TCP connection.
+/// On the home side, a service that resets its connection after it began to answer has
+/// answered: it closed without reading the whole request.
 pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
     copy(send, recv, tcp, None).await;
 }
@@ -36,14 +38,26 @@ async fn copy(
     stalled: Option<Duration>,
 ) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
-    // Whether the other end's bytes came to their end.
+    // Whether the stream held up: false once its bytes stop short of their end.
     let inbound = async {
-        let whole = tokio::io::copy(&mut recv, &mut tcp_write).await.is_ok();
-        // The client side leaves a broken answer unended, so it can't pass for a whole one.
-        if whole || stalled.is_some() {
-            let _ = tcp_write.shutdown().await;
+        let mut buffer = vec![0; 8 * 1024];
+        loop {
+            match recv.read(&mut buffer).await {
+                Ok(Some(read)) => {
+                    if tcp_write.write_all(&buffer[..read]).await.is_err() {
+                        // The home side's service stopped taking the request. Its answer may
+                        // still be on the way. On the client side the local client is gone.
+                        return stalled.is_some();
+                    }
+                }
+                Ok(None) => {
+                    let _ = tcp_write.shutdown().await;
+                    return true;
+                }
+                // Left unended, so a part can't pass for a whole request or answer.
+                Err(_) => return false,
+            }
         }
-        whole || stalled.is_some()
     };
     let outbound = async {
         let sent = match stalled {
@@ -105,8 +119,15 @@ async fn copy_unless_stalled(
     limit: Duration,
 ) -> std::io::Result<()> {
     let mut buffer = vec![0; 8 * 1024];
+    let mut answered = false;
     loop {
-        let read = from.read(&mut buffer).await?;
+        let read = match from.read(&mut buffer).await {
+            // A service that closes with request bytes unread resets its connection. Resetting
+            // the stream too would throw its answer away.
+            Err(e) if answered && e.kind() == std::io::ErrorKind::ConnectionReset => 0,
+            read => read?,
+        };
+        answered |= read > 0;
         if read == 0 {
             return Ok(());
         }
@@ -136,6 +157,9 @@ pub struct Limits {
     pub handshake: Duration,
     /// Streams one connection may have open at once. A client's next stream waits.
     pub streams_per_connection: u32,
+    /// Streams one connection may have carried at once, so one client can't take them all.
+    /// Another is reset.
+    pub held_per_connection: usize,
     /// Streams of all connections at once, each one a connection to the service. Another is reset.
     pub streams: usize,
     /// How long the client may take none of an answer before its stream is reset.
@@ -153,6 +177,7 @@ impl Default for Limits {
             // be well over `streams`, or long-lived ones could use up what a client holds.
             streams_per_connection: 32,
             // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
+            held_per_connection: 16,
             streams: 24,
             stalled: Duration::from_secs(30),
         }
@@ -181,6 +206,11 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
             .build(),
     );
     while let Some(incoming) = endpoint.accept().await {
+        // Refused before the handshake, so the client's connect fails and it can try another way.
+        if !peers.has_room(limits.connections) {
+            incoming.refuse();
+            continue;
+        }
         // Under load, a sender proves its address before it takes a place, so packets with a
         // made-up source can't take them all.
         let under_way = limits.handshakes - handshakes.available_permits();
@@ -209,7 +239,12 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
                 connection.close(1u32.into(), b"connection limit");
                 return;
             };
+            let share = Arc::new(Semaphore::new(limits.held_per_connection));
             while let Ok((mut send, recv)) = connection.accept_bi().await {
+                let Ok(own) = share.clone().try_acquire_owned() else {
+                    let _ = send.reset(3u32.into());
+                    continue;
+                };
                 let Ok(permit) = streams.clone().try_acquire_owned() else {
                     let _ = send.reset(3u32.into());
                     continue;
@@ -219,7 +254,7 @@ pub async fn serve(endpoint: Endpoint, service: SocketAddr, limits: Limits) {
                     break;
                 };
                 tokio::spawn(async move {
-                    let _held = (permit, busy);
+                    let _held = (own, permit, busy);
                     match TcpStream::connect(service).await {
                         Ok(tcp) => copy(send, recv, tcp, Some(limits.stalled)).await,
                         Err(_) => {
@@ -278,6 +313,12 @@ impl Peers {
             peers: peers.clone(),
             id,
         })
+    }
+
+    /// Whether a new connection could get a place now.
+    fn has_room(&self, limit: usize) -> bool {
+        let table = self.table();
+        table.peers.len() < limit || table.peers.values().any(|peer| peer.streams == 0)
     }
 
     fn table(&self) -> std::sync::MutexGuard<'_, Table> {
