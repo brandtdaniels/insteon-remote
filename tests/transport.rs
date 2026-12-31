@@ -538,3 +538,91 @@ async fn a_client_that_never_reads_its_answer_gives_its_place_up() {
     .await
     .expect("the place is given up");
 }
+
+#[tokio::test]
+async fn long_lived_streams_leave_a_connection_room_for_short_ones() {
+    let (service, mut taken) = watched_service().await;
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let mut held = Vec::new();
+        for _ in 0..14 {
+            held.push(hold(&connection).await);
+            taken.recv().await.unwrap();
+        }
+        for _ in 0..8 {
+            assert_eq!(ask(&connection, b"ping").await, b"ping");
+        }
+    })
+    .await
+    .expect("short streams still open");
+}
+
+/// Keeps its first connection open and says nothing on it, as a service with a quiet event
+/// stream does. Later connections are echoed.
+async fn quiet_service() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (taken, taken_events) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let _quiet = listener.accept().await.unwrap();
+        let _ = taken.send(());
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            tcp.read_to_end(&mut request).await.unwrap();
+            tcp.write_all(&request).await.unwrap();
+        }
+    });
+    (addr, taken_events)
+}
+
+#[tokio::test]
+async fn a_stream_its_client_gives_up_frees_its_place_while_the_service_is_quiet() {
+    let (service, mut taken) = quiet_service().await;
+    let p = pair().await;
+    let limits = Limits {
+        streams: 1,
+        ..Limits::default()
+    };
+    tokio::spawn(forward::serve(p.home.clone(), service, limits));
+    tokio::time::timeout(CEILING, async {
+        let connection = connect(&p).await.unwrap();
+        let (_send, mut recv) = hold(&connection).await;
+        taken.recv().await.unwrap();
+        recv.stop(0u32.into()).unwrap();
+        while ask(&connection, b"ping").await != b"ping" {}
+    })
+    .await
+    .expect("the place is given up");
+}
+
+#[tokio::test]
+async fn an_early_answer_reaches_a_dial_client_that_is_still_sending() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.read_exact(&mut [0; 4]).await.unwrap();
+        tcp.write_all(b"too large").await.unwrap();
+    });
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
+    tokio::time::timeout(CEILING, async {
+        let tcp = TcpStream::connect(local).await.unwrap();
+        let (mut read, mut write) = tcp.into_split();
+        let upload = tokio::spawn(async move {
+            let sent = write.write_all(&vec![b'x'; 16 * 1024 * 1024]).await;
+            let _ = write.shutdown().await;
+            (sent, write)
+        });
+        let mut response = Vec::new();
+        read.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"too large");
+        upload.await.unwrap().0.expect("the whole request is taken");
+    })
+    .await
+    .unwrap();
+}

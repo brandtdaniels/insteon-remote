@@ -43,7 +43,14 @@ async fn copy(
     let outbound = async {
         let sent = match stalled {
             None => tokio::io::copy(&mut tcp_read, &mut send).await.map(drop),
-            Some(limit) => copy_unless_stalled(&mut tcp_read, &mut send, limit).await,
+            Some(limit) => {
+                // Also ends when the client gives the stream up while the service is quiet.
+                let given_up = send.stopped();
+                tokio::select! {
+                    sent = copy_unless_stalled(&mut tcp_read, &mut send, limit) => sent,
+                    _ = given_up => Err(std::io::ErrorKind::ConnectionReset.into()),
+                }
+            }
         };
         match sent {
             Ok(()) => {
@@ -51,6 +58,11 @@ async fn copy(
             }
             Err(_) => {
                 let _ = send.reset(1u32.into());
+                // The home side may have answered and stopped reading. Closing a connection
+                // with bytes unread would throw that answer away, so take the rest of them.
+                if stalled.is_none() {
+                    let _ = tokio::io::copy(&mut tcp_read, &mut tokio::io::sink()).await;
+                }
             }
         }
     };
@@ -124,7 +136,9 @@ impl Default for Limits {
             handshakes: 16,
             retry_after: 8,
             handshake: Duration::from_secs(10),
-            streams_per_connection: 16,
+            // QUIC gives a client its next streams an eighth of this at a time, so it has to
+            // be well over `streams`, or long-lived ones could use up what a client holds.
+            streams_per_connection: 32,
             // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
             streams: 24,
             stalled: Duration::from_secs(30),
