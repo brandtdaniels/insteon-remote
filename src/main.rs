@@ -77,8 +77,9 @@ async fn serve(service: SocketAddr, key: PathBuf, relays: Vec<RelayUrl>) -> Resu
     let mut current = ticket::encode(&endpoint.addr());
     println!("endpoint {}", endpoint.id());
     println!("ticket {current}");
+    let mut registered = String::new();
     if let Some(token) = &token {
-        register::put(service, token, &current)
+        register::keep(service, token, &current, &mut registered)
             .await
             .context("registering the iroh route")?;
         eprintln!("registered the iroh route");
@@ -98,9 +99,9 @@ async fn serve(service: SocketAddr, key: PathBuf, relays: Vec<RelayUrl>) -> Resu
                 if next != current {
                     current = next;
                     println!("ticket {current}");
-                    if let Some(token) = &token
-                        && let Err(e) = register::put(service, token, &current).await { eprintln!("re-registering failed: {e}"); }
                 }
+                if let Some(token) = &token
+                    && let Err(e) = register::keep(service, token, &current, &mut registered).await { eprintln!("re-registering failed: {e}"); }
             }
         }
     }
