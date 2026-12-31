@@ -18,6 +18,21 @@ pub async fn put(service: SocketAddr, token: &str, ticket: &str) -> Result<()> {
     expect_2xx(request(service, "PUT", token, Some(&body)).await?)
 }
 
+/// Registers `ticket` unless `registered` already is it. A registration that fails leaves
+/// `registered` as it was, so the next call tries again.
+pub async fn keep(
+    service: SocketAddr,
+    token: &str,
+    ticket: &str,
+    registered: &mut String,
+) -> Result<()> {
+    if registered != ticket {
+        put(service, token, ticket).await?;
+        ticket.clone_into(registered);
+    }
+    Ok(())
+}
+
 /// `DELETE /api/v1/routes/iroh`, when the transport stops.
 pub async fn delete(service: SocketAddr, token: &str) -> Result<()> {
     expect_2xx(request(service, "DELETE", token, None).await?)
@@ -57,4 +72,54 @@ async fn request(
         .and_then(|s| s.parse().ok())
         .context("no HTTP status")?;
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Answers one request with each status in turn, and counts the requests.
+    async fn service(statuses: &'static [u16]) -> (SocketAddr, tokio::task::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let served = tokio::spawn(async move {
+            for status in statuses {
+                let (mut tcp, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"}") {
+                    let mut chunk = [0; 512];
+                    let read = tcp.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "the request stopped early");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                let answer = format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n");
+                tcp.write_all(answer.as_bytes()).await.unwrap();
+            }
+            statuses.len()
+        });
+        (address, served)
+    }
+
+    #[tokio::test]
+    async fn a_failed_registration_is_tried_again_and_a_kept_one_is_not_resent() {
+        let (address, served) = service(&[503, 200]).await;
+        let mut registered = String::from("old");
+
+        assert!(
+            keep(address, "token", "new", &mut registered)
+                .await
+                .is_err()
+        );
+        assert_eq!(registered, "old");
+        keep(address, "token", "new", &mut registered)
+            .await
+            .unwrap();
+        assert_eq!(registered, "new");
+        // The service has stopped answering, so a request here would fail.
+        assert_eq!(served.await.unwrap(), 2);
+        keep(address, "token", "new", &mut registered)
+            .await
+            .unwrap();
+    }
 }
