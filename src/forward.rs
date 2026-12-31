@@ -21,8 +21,6 @@ use tokio::{
 /// Copies one stream pair and one TCP connection into each other until both directions end.
 /// Each direction's end is passed on: EOF on QUIC shuts down TCP's write side, and EOF on
 /// TCP finishes the QUIC send stream. A QUIC stream that breaks resets the TCP connection.
-/// On the home side, a service that resets its connection after it began to answer has
-/// answered: it closed without reading the whole request.
 pub async fn splice(send: SendStream, recv: RecvStream, tcp: TcpStream) {
     copy(send, recv, tcp, None).await;
 }
@@ -119,15 +117,8 @@ async fn copy_unless_stalled(
     limit: Duration,
 ) -> std::io::Result<()> {
     let mut buffer = vec![0; 8 * 1024];
-    let mut answered = false;
     loop {
-        let read = match from.read(&mut buffer).await {
-            // A service that closes with request bytes unread resets its connection. Resetting
-            // the stream too would throw its answer away.
-            Err(e) if answered && e.kind() == std::io::ErrorKind::ConnectionReset => 0,
-            read => read?,
-        };
-        answered |= read > 0;
+        let read = from.read(&mut buffer).await?;
         if read == 0 {
             return Ok(());
         }
@@ -176,8 +167,8 @@ impl Default for Limits {
             // QUIC gives a client its next streams an eighth of this at a time, so it has to
             // be well over `streams`, or long-lived ones could use up what a client holds.
             streams_per_connection: 32,
-            // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
             held_per_connection: 16,
+            // swift-insteon's listener takes 32 connections, so some stay free for the LAN.
             streams: 24,
             stalled: Duration::from_secs(30),
         }

@@ -702,34 +702,3 @@ async fn a_request_that_breaks_partway_reaches_the_service_as_broken() {
     .await
     .unwrap();
 }
-
-// A service that answers and closes without reading the rest of the request, which resets
-// its connection.
-#[tokio::test]
-async fn an_answer_from_a_service_that_closes_on_unread_bytes_reaches_a_dial_client() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let service = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (mut tcp, _) = listener.accept().await.unwrap();
-        tcp.read_exact(&mut [0; 4]).await.unwrap();
-        tcp.peek(&mut [0; 1]).await.unwrap();
-        tcp.write_all(b"too large").await.unwrap();
-    });
-    let p = pair().await;
-    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
-    let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
-    tokio::time::timeout(CEILING, async {
-        let tcp = TcpStream::connect(local).await.unwrap();
-        let (mut read, mut write) = tcp.into_split();
-        let upload = tokio::spawn(async move {
-            let _ = write.write_all(&vec![b'x'; 16 * 1024 * 1024]).await;
-            write
-        });
-        let mut response = Vec::new();
-        read.read_to_end(&mut response).await.unwrap();
-        assert_eq!(response, b"too large");
-        upload.await.unwrap();
-    })
-    .await
-    .unwrap();
-}
