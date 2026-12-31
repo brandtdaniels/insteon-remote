@@ -606,6 +606,10 @@ async fn an_early_answer_reaches_a_dial_client_that_is_still_sending() {
         let (mut tcp, _) = listener.accept().await.unwrap();
         tcp.read_exact(&mut [0; 4]).await.unwrap();
         tcp.write_all(b"too large").await.unwrap();
+        tcp.shutdown().await.unwrap();
+        // Closing with bytes unread would reset the connection, and the answer could be lost
+        // before the home side had it.
+        let _ = tokio::io::copy(&mut tcp, &mut tokio::io::sink()).await;
     });
     let p = pair().await;
     tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
