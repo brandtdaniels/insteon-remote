@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuses the commit that CI would refuse. scripts/check-commits.sh --setup turns this on.
+exec "$(git rev-parse --show-toplevel)/scripts/check-commits.sh" --commit-msg "$1"
