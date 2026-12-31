@@ -18,8 +18,9 @@ pub async fn put(service: SocketAddr, token: &str, ticket: &str) -> Result<()> {
     expect_2xx(request(service, "PUT", token, Some(&body)).await?)
 }
 
-/// Registers `ticket` unless `registered` already is it. A registration that fails leaves
-/// `registered` as it was, so the next call tries again.
+/// Registers `ticket` unless `registered` already is it. A registration that fails empties
+/// `registered`, so the next call sends again: the service may have stored the ticket and lost
+/// the answer.
 pub async fn keep(
     service: SocketAddr,
     token: &str,
@@ -27,6 +28,7 @@ pub async fn keep(
     registered: &mut String,
 ) -> Result<()> {
     if registered != ticket {
+        registered.clear();
         put(service, token, ticket).await?;
         ticket.clone_into(registered);
     }
@@ -111,7 +113,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(registered, "old");
+        assert_eq!(registered, "");
         keep(address, "token", "new", &mut registered)
             .await
             .unwrap();
