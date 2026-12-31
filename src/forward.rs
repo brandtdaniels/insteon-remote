@@ -42,6 +42,8 @@ async fn copy(
     // Set when a write to the TCP side finds it reset. That takes the error with it, and a read
     // then comes to an end like any other.
     let reset = AtomicBool::new(false);
+    // Set once the whole answer is queued for the client.
+    let finished = AtomicBool::new(false);
     // Whether the stream held up: false once its bytes stop short of their end.
     let inbound = async {
         let mut buffer = vec![0; 8 * 1024];
@@ -82,6 +84,7 @@ async fn copy(
         match sent {
             Ok(()) if !reset.load(Ordering::Relaxed) => {
                 let _ = send.finish();
+                finished.store(true, Ordering::Relaxed);
                 if stalled.is_some() {
                     // Ends once every byte is acknowledged, or the client has stopped or lost
                     // the stream. Until then the connection isn't idle, however slow it is.
@@ -104,7 +107,9 @@ async fn copy(
         tokio::pin!(inbound, outbound);
         tokio::select! {
             whole = &mut inbound => {
-                if whole {
+                // A finished answer is still delivered when the request breaks after it: a
+                // reset now would throw away what is on the way.
+                if whole || (stalled.is_some() && finished.load(Ordering::Relaxed)) {
                     outbound.await;
                 }
                 whole
