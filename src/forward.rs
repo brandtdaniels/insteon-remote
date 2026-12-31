@@ -9,7 +9,10 @@ use iroh::{
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, PoisonError},
+    sync::{
+        Arc, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -36,13 +39,19 @@ async fn copy(
     stalled: Option<Duration>,
 ) {
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
+    // Set when a write to the TCP side finds it reset. That takes the error with it, and a read
+    // then comes to an end like any other.
+    let reset = AtomicBool::new(false);
     // Whether the stream held up: false once its bytes stop short of their end.
     let inbound = async {
         let mut buffer = vec![0; 8 * 1024];
         loop {
             match recv.read(&mut buffer).await {
                 Ok(Some(read)) => {
-                    if tcp_write.write_all(&buffer[..read]).await.is_err() {
+                    if let Err(e) = tcp_write.write_all(&buffer[..read]).await {
+                        if e.kind() == std::io::ErrorKind::ConnectionReset {
+                            reset.store(true, Ordering::Relaxed);
+                        }
                         // The home side's service stopped taking the request. Its answer may
                         // still be on the way. On the client side the local client is gone.
                         return stalled.is_some();
@@ -71,7 +80,7 @@ async fn copy(
             }
         };
         match sent {
-            Ok(()) => {
+            Ok(()) if !reset.load(Ordering::Relaxed) => {
                 let _ = send.finish();
                 if stalled.is_some() {
                     // Ends once every byte is acknowledged, or the client has stopped or lost
@@ -80,7 +89,7 @@ async fn copy(
                 }
                 true
             }
-            Err(_) => {
+            _ => {
                 let _ = send.reset(1u32.into());
                 // The home side may have answered and stopped reading. Closing a connection
                 // with bytes unread would throw that answer away, so take the rest of them.

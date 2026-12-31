@@ -718,3 +718,31 @@ async fn a_request_whose_client_gives_up_the_answer_first_reaches_the_service_as
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn an_answer_the_service_resets_does_not_reach_a_dial_client_as_whole() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let service = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut tcp, _) = listener.accept().await.unwrap();
+        tcp.read_exact(&mut [0; 4]).await.unwrap();
+        tcp.peek(&mut [0; 1]).await.unwrap();
+        tcp.write_all(b"part of an ans").await.unwrap();
+        tcp.set_zero_linger().unwrap();
+    });
+    let p = pair().await;
+    tokio::spawn(forward::serve(p.home.clone(), service, Limits::default()));
+    let local = local_port(&p, &ticket::encode(&p.home.addr())).await;
+    tokio::time::timeout(CEILING, async {
+        let tcp = TcpStream::connect(local).await.unwrap();
+        let (mut read, mut write) = tcp.into_split();
+        let upload = tokio::spawn(async move {
+            let _ = write.write_all(&vec![b'x'; 16 * 1024 * 1024]).await;
+            write
+        });
+        assert!(read.read_to_end(&mut Vec::new()).await.is_err());
+        upload.await.unwrap();
+    })
+    .await
+    .unwrap();
+}
