@@ -17,6 +17,7 @@ jobs:
       # test says whether a test is needed, and a ready pull request that needs one names its head.
       - name: Check that the description follows the pull request template
         env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -35,6 +36,9 @@ jobs:
           prose = re.sub(r"`[^`\n]*`", "", body)
           if re.search(r"^[\W_]*Generated with \[?Claude Code|^[\W_]*Requested by\b|claude\.ai/code/(session_|project/)", prose, flags=re.I | re.M):
               problems.append('The description carries a "Generated with Claude Code" line, a "Requested by" line or a claude.ai session or project link. Take them out: pull request text carries no attribution lines.')
+          # The squash commit's message can carry the title and any part of the description.
+          if re.search("[\u2013\u2014]", os.environ.get("PR_TITLE", "") + (os.environ.get("PR_BODY") or "")):
+              problems.append("The title or description has an em dash or en dash, which the squash commit would carry. Use a comma, a colon or a period.")
           if found != order:
               problems.append("The description has the sections " + (", ".join(found) or "none") + ". It needs " + ", ".join(order) + ", in that order, as .github/pull_request_template.md has them, and no other \"## \" heading: put detail under \"### \" headings.")
           for title in order:

@@ -55,7 +55,8 @@ CI runs the same commands. Say which ones you couldn't run; never report one as 
 
 CI has no Mac, so the last one runs only where somebody runs it.
 
-`scripts/check-repo.sh` holds the rules on dashes, attribution lines, the contract's values, the
+`scripts/check-repo.sh` holds the rules on dashes, attribution lines, private details in the
+instructions, the contract's values, the
 shared ticket file, pinned actions and what the transport may
 know and depend on. `scripts/test-check-repo.sh` shows that the last one refuses. When a rule can be checked, add it there instead of here.
 
@@ -65,5 +66,6 @@ know and depend on. `scripts/test-check-repo.sh` shows that the last one refuses
   is credited in. In a clone that hasn't had it, run `scripts/check-commits.sh --setup`. Where a
   tool or a hook asks for an agent's identity, the check wins.
 - Open a draft from `.github/pull_request_template.md`. The Why job holds its shape.
-- Review the diff before marking it ready, and check each finding against the head commit.
+- Review the diff before marking it ready, and check each finding against the head commit. Fix
+  what holds in the same pull request or the next one.
 - Never force-push a branch under review; add a commit. Pull requests are squashed into main.

@@ -34,6 +34,25 @@ if git grep -nE '\bObjectives?([^-[:alnum:]_]|$)' -- '*.md' '.github/*'; then
   problem "A line above names a project objective, which changes as work finishes: say what goes wrong instead."
 fi
 
+# The repository is public, and its rules hold for anyone: the instructions and decision records
+# name no person, home or device. The owner's name is read from the first commit, so no file says it.
+instructions=(AGENTS.md CLAUDE.md docs/adr)
+if git grep -nE -e '\b[0-9A-Fa-f]{2}\.[0-9A-Fa-f]{2}\.[0-9A-Fa-f]{2}\b' -e '(/Users/|/home/)[A-Za-z0-9._-]+|(^|[^A-Za-z0-9_])~/[A-Za-z0-9_.]' \
+  -e '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' -- "${instructions[@]}"; then
+  problem "A line above names a device, home folder or email: say it as a rule that holds for anyone."
+fi
+# A shallow clone has no first commit to read, and a name of one word is a login.
+if [ "$(git rev-parse --is-shallow-repository)" = false ] && owner="$(git log --first-parent --max-parents=0 --format=%an HEAD 2> /dev/null)"; then
+  read -ra words <<< "$owner"
+  if [ "${#words[@]}" -gt 1 ]; then
+    for word in "${words[@]}"; do
+      if [ "${#word}" -gt 2 ] && git grep -nwF -e "$word" -- "${instructions[@]}"; then
+        problem "A line above holds the owner's name: say it as a rule that holds for anyone."
+      fi
+    done
+  fi
+fi
+
 if ! cmp -s src/ticket.rs safari/src/ticket.rs; then
   problem "safari/src/ticket.rs differs from src/ticket.rs: copy the transport's file over it."
 fi
