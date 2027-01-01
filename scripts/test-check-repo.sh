@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Shows that scripts/check-repo.sh refuses each way Insteon knowledge could get into the transport.
 # Each case changes a fresh copy of the tracked files.
+# The backquotes below are Markdown's, not a command's.
+# shellcheck disable=SC2016
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +16,8 @@ fresh() {
   git ls-files -z | xargs -0 tar -cf - -- | tar -xf - -C "$scratch/repo"
   git -C "$scratch/repo" init -q
   git -C "$scratch/repo" add -A
+  git -C "$scratch/repo" -c user.name="Robin Example" -c user.email=robin@example.com \
+    -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm Start
 }
 
 refuses() { # NAME MESSAGE FILE LINE
@@ -42,6 +46,8 @@ refuses "an import" "imports only Foundation" apple/Sources/InsteonIrohTunnel/Fo
 refuses "a crate" "Cargo.toml adds a dependency" Cargo.toml $'[target.\'cfg(unix)\'.dependencies] # more\n  libc = "0.2"'
 refuses "a renamed crate" "Cargo.toml adds a dependency" Cargo.toml $'[build-dependencies]\ntokio2 = { package = "libc", version = "0.2" }'
 refuses "a Swift package" "apple/Package.swift adds a dependency" apple/Package.swift '// .product(name: "InsteonCore", package: "swift-insteon")'
+refuses "a home folder in the instructions" "names a device, home folder or email" AGENTS.md 'Keep it in `~/keys`.'
+refuses "the owner's name in a record" "holds the owner's name" docs/adr/0001-iroh-first.md 'Ask Robin.'
 
 [ "$failed" -eq 0 ] && echo "The repository check refuses every case."
 exit "$failed"
